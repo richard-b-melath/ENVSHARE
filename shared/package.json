@@ -1,0 +1,33 @@
+{
+  "name": "@envshare/shared",
+  "version": "0.1.0",
+  "description": "Core data models, parser, validators and vault contracts for EnvShare",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc && node --test dist/test/**/*.test.js",
+    "clean": "rimraf dist"
+  },
+  "keywords": [
+    "envshare",
+    "secrets",
+    "dotenv",
+    "security"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.12.7",
+    "typescript": "^5.4.5"
+  }
+}

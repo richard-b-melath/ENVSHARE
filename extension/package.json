@@ -1,0 +1,130 @@
+{
+  "name": "envshare",
+  "displayName": "EnvShare",
+  "description": "Secure, local-first environment-variable access and sharing tool for developers and AI coding agents",
+  "version": "0.1.0",
+  "publisher": "envshare",
+  "type": "module",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "workspaceContains:**/.env*"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "envshare-container",
+          "title": "EnvShare",
+          "icon": "$(lock)"
+        }
+      ]
+    },
+    "views": {
+      "envshare-container": [
+        {
+          "id": "envshare.envFilesView",
+          "name": "Workspace .env Files"
+        },
+        {
+          "id": "envshare.vaultView",
+          "name": "Local Vault (Encrypted)"
+        },
+        {
+          "id": "envshare.requestsView",
+          "name": "Requests & AI Inbounds"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "envshare.selectVariables",
+        "title": "EnvShare: Select Environment Variables",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "envshare.viewVault",
+        "title": "EnvShare: View Local Vault",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "envshare.shareVariables",
+        "title": "EnvShare: Share Variables (Placeholder)",
+        "icon": "$(send)"
+      },
+      {
+        "command": "envshare.requestVariables",
+        "title": "EnvShare: Request Variables (Placeholder)",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "envshare.aiSecretRequest",
+        "title": "EnvShare: AI Secret Request (Placeholder)",
+        "icon": "$(robot)"
+      },
+      {
+        "command": "envshare.refresh",
+        "title": "EnvShare: Refresh Workspace Files",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "envshare.addSecretToVault",
+        "title": "EnvShare: Add Variable to Vault",
+        "icon": "$(add)"
+      },
+      {
+        "command": "envshare.deleteSecretFromVault",
+        "title": "EnvShare: Delete Secret from Vault",
+        "icon": "$(trash)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "envshare.refresh",
+          "when": "view == envshare.envFilesView || view == envshare.vaultView",
+          "group": "navigation"
+        },
+        {
+          "command": "envshare.selectVariables",
+          "when": "view == envshare.envFilesView",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "envshare.addSecretToVault",
+          "when": "view == envshare.envFilesView && viewItem == envVar",
+          "group": "inline"
+        },
+        {
+          "command": "envshare.deleteSecretFromVault",
+          "when": "view == envshare.vaultView && viewItem == vaultSecret",
+          "group": "inline"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "build": "tsc",
+    "watch": "tsc -watch",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@envshare/shared": "file:../shared"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.7",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.5"
+  }
+}

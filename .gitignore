@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Build outputs
+dist/
+out/
+build/
+*.tsbuildinfo
+
+# Sensitive files & local environment
+.env
+.env.*
+!.env.example
+*.local
+*.vault
+*.vault.json
+.vault-secrets/
+
+# VS Code / IDE
+.vscode/*
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.vsix
+
+# Logs & scratch
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+logs/
+*.log
+
+# OS generated
+.DS_Store
+Thumbs.db
