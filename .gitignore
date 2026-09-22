@@ -8,6 +8,14 @@ out/
 build/
 *.tsbuildinfo
 
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.db
+*.sqlite
+.pytest_cache/
+
 # Sensitive files & local environment
 .env
 .env.*
@@ -16,6 +24,8 @@ build/
 *.vault
 *.vault.json
 .vault-secrets/
+credentials/
+secrets/
 
 # VS Code / IDE
 .vscode/*

@@ -1,9 +1,11 @@
 import * as vscode from 'vscode';
-import { EnvironmentVariable, SecretMetadata } from '@envshare/shared';
+import { EnvironmentVariable, SecretMetadata, TransferPackage, AuthUser } from '@envshare/shared';
 import { EnvDiscoveryService, DiscoveredEnvFile } from '../services/envDiscoveryService.js';
 import { ExtensionVaultService } from '../services/vaultService.js';
+import { ExtensionTransferService } from '../services/transferService.js';
+import { AuthService } from '../services/authService.js';
 
-export type TreeItemType = 'file' | 'envVar' | 'vaultSecret' | 'request' | 'empty';
+export type TreeItemType = 'file' | 'envVar' | 'vaultSecret' | 'transfer' | 'request' | 'account' | 'empty';
 
 export class EnvTreeItem extends vscode.TreeItem {
   constructor(
@@ -14,12 +16,33 @@ export class EnvTreeItem extends vscode.TreeItem {
       file?: DiscoveredEnvFile;
       envVar?: EnvironmentVariable;
       vaultMeta?: SecretMetadata;
+      transfer?: TransferPackage;
+      user?: AuthUser | null;
     }
   ) {
     super(label, collapsibleState);
     this.contextValue = itemType;
 
-    if (itemType === 'file') {
+    if (itemType === 'account') {
+      const u = data?.user;
+      if (u) {
+        this.iconPath = new vscode.ThemeIcon('account');
+        this.description = `${u.email} (✓ Verified)`;
+        this.tooltip = `Account: ${u.name} <${u.email}>\nUser ID: ${u.userId}\nClick to open EnvShare Settings`;
+        this.command = {
+          command: 'envshare.settings',
+          title: 'EnvShare Settings'
+        };
+      } else {
+        this.iconPath = new vscode.ThemeIcon('unverified');
+        this.description = 'Click to log in';
+        this.tooltip = 'Connect your verified EnvShare account to send and receive encrypted variables.';
+        this.command = {
+          command: 'envshare.login',
+          title: 'Log In to EnvShare'
+        };
+      }
+    } else if (itemType === 'file') {
       this.iconPath = new vscode.ThemeIcon('file-code');
       const count = data?.file?.parseResult.variables.length || 0;
       this.description = `${count} variable${count === 1 ? '' : 's'}`;
@@ -47,6 +70,19 @@ export class EnvTreeItem extends vscode.TreeItem {
           `• Updated: ${new Date(m.updatedAt).toLocaleString()}\n\n` +
           `*(Stored in local encrypted vault)*`
       );
+    } else if (itemType === 'transfer' && data?.transfer) {
+      const t = data.transfer;
+      const isPending = t.status === 'pending';
+      this.iconPath = isPending ? new vscode.ThemeIcon('cloud-download') : new vscode.ThemeIcon('check');
+      this.description = `[${t.status.toUpperCase()}] ${t.variableCount} vars`;
+      this.tooltip = `From: ${t.senderId}\nKeys: ${t.variableNames.join(', ')}\nExpires: ${new Date(t.expiresAt).toLocaleTimeString()}`;
+      if (isPending) {
+        this.command = {
+          command: 'envshare.receiveTransfer',
+          title: 'Receive Transfer',
+          arguments: [t.id]
+        };
+      }
     } else if (itemType === 'empty') {
       this.iconPath = new vscode.ThemeIcon('info');
     }
@@ -74,7 +110,6 @@ export class EnvFilesTreeDataProvider implements vscode.TreeDataProvider<EnvTree
 
   public async getChildren(element?: EnvTreeItem): Promise<EnvTreeItem[]> {
     if (!element) {
-      // Root: list discovered .env files
       const files = this.discoveryService.getFiles();
       if (files.length === 0) {
         return [
@@ -156,11 +191,20 @@ export class VaultTreeDataProvider implements vscode.TreeDataProvider<EnvTreeIte
 }
 
 /**
- * TreeDataProvider for Inbound/Outbound and AI Requests.
+ * TreeDataProvider for Inbound/Outbound Transfers, Account Status, and AI Requests.
  */
 export class RequestsTreeDataProvider implements vscode.TreeDataProvider<EnvTreeItem> {
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<EnvTreeItem | undefined | null | void>();
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
+
+  constructor(
+    private readonly transferService?: ExtensionTransferService,
+    private readonly authService?: AuthService
+  ) {
+    if (this.authService) {
+      this.authService.onDidChangeAuth(() => this.refresh());
+    }
+  }
 
   public refresh(): void {
     this._onDidChangeTreeData.fire();
@@ -175,17 +219,84 @@ export class RequestsTreeDataProvider implements vscode.TreeDataProvider<EnvTree
       return [];
     }
 
-    return [
+    const items: EnvTreeItem[] = [];
+
+    // Account status header
+    if (this.authService) {
+      const user = this.authService.getCurrentUser();
+      if (user) {
+        items.push(
+          new EnvTreeItem(
+            `Account: ${user.name}`,
+            'account',
+            vscode.TreeItemCollapsibleState.None,
+            { user }
+          )
+        );
+      } else {
+        items.push(
+          new EnvTreeItem(
+            'Account: Not Connected',
+            'account',
+            vscode.TreeItemCollapsibleState.None,
+            { user: null }
+          )
+        );
+      }
+    }
+
+    if (this.transferService) {
+      try {
+        const inbound = await this.transferService.listInboundTransfers();
+        const pendingInbound = inbound.filter(t => t.status === 'pending');
+
+        if (pendingInbound.length > 0) {
+          for (const t of pendingInbound) {
+            items.push(
+              new EnvTreeItem(
+                `Inbound: ${t.senderId}`,
+                'transfer',
+                vscode.TreeItemCollapsibleState.None,
+                { transfer: t }
+              )
+            );
+          }
+        } else {
+          items.push(
+            new EnvTreeItem(
+              'No pending inbound transfers',
+              'empty',
+              vscode.TreeItemCollapsibleState.None
+            )
+          );
+        }
+      } catch {
+        items.push(
+          new EnvTreeItem(
+            'Peer Variable Shares (0 pending)',
+            'empty',
+            vscode.TreeItemCollapsibleState.None
+          )
+        );
+      }
+    } else {
+      items.push(
+        new EnvTreeItem(
+          'Peer Variable Shares (0 pending)',
+          'empty',
+          vscode.TreeItemCollapsibleState.None
+        )
+      );
+    }
+
+    items.push(
       new EnvTreeItem(
         'AI Agent Requests (0 pending)',
         'empty',
         vscode.TreeItemCollapsibleState.None
-      ),
-      new EnvTreeItem(
-        'Peer Variable Shares (0 pending)',
-        'empty',
-        vscode.TreeItemCollapsibleState.None
       )
-    ];
+    );
+
+    return items;
   }
 }

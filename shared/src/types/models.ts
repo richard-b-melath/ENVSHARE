@@ -292,6 +292,12 @@ export type AuditAction =
   | 'share.accepted'
   | 'share.rejected'
   | 'share.revoked'
+  | 'transfer.created'
+  | 'transfer.delivered'
+  | 'transfer.accepted'
+  | 'transfer.rejected'
+  | 'transfer.expired'
+  | 'transfer.revoked'
   | 'access_request.created'
   | 'access_request.approved'
   | 'access_request.rejected'
@@ -319,8 +325,8 @@ export interface AuditEvent {
   /** Action performed */
   action: AuditAction;
 
-  /** Resource category (e.g., 'secret', 'share', 'access_request', 'ai_request') */
-  resourceType: 'secret' | 'share' | 'access_request' | 'ai_request' | 'project';
+  /** Resource category (e.g., 'secret', 'share', 'access_request', 'ai_request', 'transfer') */
+  resourceType: 'secret' | 'share' | 'access_request' | 'ai_request' | 'project' | 'transfer';
 
   /** Identifier of the target resource */
   resourceId: string;
