@@ -5,7 +5,15 @@ import { ExtensionVaultService } from '../services/vaultService.js';
 import { ExtensionTransferService } from '../services/transferService.js';
 import { AuthService } from '../services/authService.js';
 
-export type TreeItemType = 'file' | 'envVar' | 'vaultSecret' | 'transfer' | 'request' | 'account' | 'empty';
+export type TreeItemType =
+  | 'file'
+  | 'envVar'
+  | 'vaultSecret'
+  | 'vaultSecretRevealed'
+  | 'transfer'
+  | 'request'
+  | 'account'
+  | 'empty';
 
 export class EnvTreeItem extends vscode.TreeItem {
   constructor(
@@ -16,6 +24,7 @@ export class EnvTreeItem extends vscode.TreeItem {
       file?: DiscoveredEnvFile;
       envVar?: EnvironmentVariable;
       vaultMeta?: SecretMetadata;
+      revealedValue?: string;
       transfer?: TransferPackage;
       user?: AuthUser | null;
     }
@@ -58,18 +67,42 @@ export class EnvTreeItem extends vscode.TreeItem {
           `• Source: ${v.sourceFile || 'Workspace'}\n\n` +
           `*(Plaintext value hidden for security)*`
       );
-    } else if (itemType === 'vaultSecret' && data?.vaultMeta) {
+    } else if ((itemType === 'vaultSecret' || itemType === 'vaultSecretRevealed') && data?.vaultMeta) {
       const m = data.vaultMeta;
-      this.iconPath = new vscode.ThemeIcon('shield');
-      this.description = `v${m.version} | ${m.comment || 'Encrypted'}`;
-      this.tooltip = new vscode.MarkdownString(
-        `**Vault Secret: ${m.key}**\n\n` +
-          `• Version: ${m.version}\n` +
-          `• Fingerprint: \`${m.fingerprint || 'N/A'}\`\n` +
-          `• Size: ${m.sizeBytes || 0} bytes\n` +
-          `• Updated: ${new Date(m.updatedAt).toLocaleString()}\n\n` +
-          `*(Stored in local encrypted vault)*`
-      );
+      const isRevealed = itemType === 'vaultSecretRevealed' && data.revealedValue !== undefined;
+
+      if (isRevealed) {
+        this.iconPath = new vscode.ThemeIcon('eye');
+        this.description = `= ${data.revealedValue}${m.comment ? ` • ${m.comment}` : ''}`;
+        this.tooltip = new vscode.MarkdownString(
+          `**Vault Secret: \`${m.key}\`** *(Revealed)*\n\n` +
+            `• **Value:** \`${data.revealedValue}\`\n` +
+            `• **Comment:** ${m.comment || 'None'}\n` +
+            `• **Version:** ${m.version}\n` +
+            `• **Fingerprint:** \`${m.fingerprint || 'N/A'}\`\n` +
+            `• **Updated:** ${new Date(m.updatedAt).toLocaleString()}\n\n` +
+            `*(Click Eye to hide • Click item for details)*`
+        );
+      } else {
+        this.iconPath = new vscode.ThemeIcon('shield');
+        this.description = `••••••••${m.comment ? ` • ${m.comment}` : ''}`;
+        this.tooltip = new vscode.MarkdownString(
+          `**Vault Secret: \`${m.key}\`**\n\n` +
+            `• **Value:** •••••••• *(Hidden)*\n` +
+            `• **Comment:** ${m.comment || 'None'}\n` +
+            `• **Version:** ${m.version}\n` +
+            `• **Fingerprint:** \`${m.fingerprint || 'N/A'}\`\n` +
+            `• **Size:** ${m.sizeBytes || 0} bytes\n` +
+            `• **Updated:** ${new Date(m.updatedAt).toLocaleString()}\n\n` +
+            `*(Click Eye to reveal • Click item for details)*`
+        );
+      }
+
+      this.command = {
+        command: 'envshare.viewVaultSecretDetails',
+        title: 'View Secret Details',
+        arguments: [m.key]
+      };
     } else if (itemType === 'transfer' && data?.transfer) {
       const t = data.transfer;
       const isPending = t.status === 'pending';
@@ -155,8 +188,40 @@ export class EnvFilesTreeDataProvider implements vscode.TreeDataProvider<EnvTree
 export class VaultTreeDataProvider implements vscode.TreeDataProvider<EnvTreeItem> {
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<EnvTreeItem | undefined | null | void>();
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
+  private readonly revealedKeys = new Set<string>();
 
   constructor(private readonly vaultService: ExtensionVaultService) {}
+
+  public isRevealed(key: string): boolean {
+    return this.revealedKeys.has(key);
+  }
+
+  public async toggleReveal(key: string): Promise<boolean> {
+    if (this.revealedKeys.has(key)) {
+      this.revealedKeys.delete(key);
+      this.refresh();
+      return false;
+    } else {
+      this.revealedKeys.add(key);
+      this.refresh();
+      return true;
+    }
+  }
+
+  public showSecret(key: string): void {
+    this.revealedKeys.add(key);
+    this.refresh();
+  }
+
+  public hideSecret(key: string): void {
+    this.revealedKeys.delete(key);
+    this.refresh();
+  }
+
+  public clearRevealed(): void {
+    this.revealedKeys.clear();
+    this.refresh();
+  }
 
   public refresh(): void {
     this._onDidChangeTreeData.fire();
@@ -178,15 +243,32 @@ export class VaultTreeDataProvider implements vscode.TreeDataProvider<EnvTreeIte
       ];
     }
 
-    return secrets.map(
-      (meta: SecretMetadata) =>
+    const items: EnvTreeItem[] = [];
+    for (const meta of secrets) {
+      const isRevealed = this.revealedKeys.has(meta.key);
+      let revealedValue: string | undefined = undefined;
+      if (isRevealed) {
+        try {
+          revealedValue = await this.vaultService.getSecret(meta.key);
+        } catch {
+          revealedValue = undefined;
+        }
+      }
+
+      items.push(
         new EnvTreeItem(
           meta.key,
-          'vaultSecret',
+          isRevealed ? 'vaultSecretRevealed' : 'vaultSecret',
           vscode.TreeItemCollapsibleState.None,
-          { vaultMeta: meta }
+          {
+            vaultMeta: meta,
+            revealedValue
+          }
         )
-    );
+      );
+    }
+
+    return items;
   }
 }
 

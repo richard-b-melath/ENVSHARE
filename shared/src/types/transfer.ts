@@ -33,6 +33,8 @@ export interface EncryptedPayload {
   keyDerivationMode: KeyDerivationMode;
 }
 
+export type TransferType = 'variables' | 'files' | 'mixed';
+
 /**
  * Plaintext environment variable inside the decrypted transfer payload.
  */
@@ -41,6 +43,22 @@ export interface TransferVariable {
   value: string;
   comment?: string;
   tags?: string[];
+}
+
+/**
+ * Plaintext file inside the decrypted file transfer payload.
+ */
+export interface TransferFileItem {
+  /** Relative workspace path (e.g. "config/development.json", "services/api/config.yaml") */
+  relativePath: string;
+  /** Filename basename (e.g. "development.json") */
+  fileName: string;
+  /** Plaintext file content (UTF-8 string or Base64 string) */
+  content: string;
+  /** Encoding of the content string */
+  encoding: 'utf8' | 'base64';
+  /** Size of file in bytes */
+  sizeBytes: number;
 }
 
 /**
@@ -69,8 +87,14 @@ export interface TransferDecryptedPayload {
   /** Random replay-prevention nonce */
   nonce: string;
 
-  /** The decrypted variables */
-  variables: TransferVariable[];
+  /** Transfer payload classification */
+  transferType?: TransferType;
+
+  /** The decrypted variables (if variable transfer) */
+  variables?: TransferVariable[];
+
+  /** The decrypted files (if file transfer) */
+  files?: TransferFileItem[];
 }
 
 /**
@@ -92,11 +116,20 @@ export interface TransferPackage {
   /** The encrypted payload container */
   encrypted: EncryptedPayload;
 
+  /** Type of transfer payload */
+  transferType?: TransferType;
+
   /** Number of variables in this transfer */
   variableCount: number;
 
   /** Non-secret variable key names for UI preview without plaintext leaks */
   variableNames: string[];
+
+  /** Number of files in this transfer */
+  fileCount?: number;
+
+  /** Non-secret relative file paths for preview */
+  fileNames?: string[];
 
   /** Optional non-secret project label */
   projectName?: string;
@@ -122,8 +155,11 @@ export interface CreateTransferRequest {
   senderId: string;
   recipientId: string;
   encrypted: EncryptedPayload;
-  variableCount: number;
-  variableNames: string[];
+  transferType?: TransferType;
+  variableCount?: number;
+  variableNames?: string[];
+  fileCount?: number;
+  fileNames?: string[];
   projectName?: string;
   isOneTime: boolean;
   expiresAt: string;

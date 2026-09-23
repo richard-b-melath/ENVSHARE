@@ -184,12 +184,12 @@ export class ExtensionTransferService {
     this.auditService.logEvent('transfer.delivered', 'transfer', transfer.id, {
       metadata: {
         senderId: transfer.senderId,
-        variableCount: decryptedPayload.variables.length
+        variableCount: (decryptedPayload.variables || []).length
       }
     });
 
     // Detect conflicts against local .env and vault
-    const conflicts = await this.detectConflicts(decryptedPayload.variables);
+    const conflicts = await this.detectConflicts(decryptedPayload.variables || []);
 
     return {
       transfer,

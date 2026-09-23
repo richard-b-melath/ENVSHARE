@@ -9,7 +9,8 @@ from ..models import UserRecord, PublicKeyRecord
 from ..schemas import (
     UserResponseSchema,
     RegisterEncryptionKeySchema,
-    UserSearchItemSchema
+    UserSearchItemSchema,
+    UpdateNameRequestSchema
 )
 from ..security.auth import get_current_user, normalize_email
 
@@ -94,6 +95,35 @@ def update_my_encryption_key(
             )
             db.add(pub_key_rec)
 
+    db.commit()
+    db.refresh(current_user)
+
+    return UserResponseSchema(
+        user_id=current_user.user_id,
+        email=current_user.email,
+        name=current_user.name,
+        email_verified=current_user.email_verified,
+        encryption_public_key=current_user.encryption_public_key,
+        encryption_key_fingerprint=current_user.encryption_key_fingerprint,
+        created_at=format_iso(current_user.created_at)
+    )
+
+@router.put("/me/name", response_model=UserResponseSchema)
+def update_my_name(
+    req: UpdateNameRequestSchema,
+    current_user: UserRecord = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Updates the authenticated user's display name.
+    Does NOT change email, userId, or encryption keys.
+    """
+    clean_name = req.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Name cannot be empty.")
+
+    current_user.name = clean_name
+    current_user.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(current_user)
 

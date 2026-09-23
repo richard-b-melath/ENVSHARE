@@ -99,10 +99,18 @@ def request_otp(req: RequestOtpRequestSchema, db: Session = Depends(get_db)):
         # Still succeed to prevent email enumeration or transient SMTP failure disruption
         pass
 
+    # 5. Check if user already exists with verified account
+    existing_user = db.query(UserRecord).filter(
+        UserRecord.normalized_email == norm_email,
+        UserRecord.email_verified == True
+    ).first()
+    is_existing = existing_user is not None
+
     return RequestOtpResponseSchema(
         message="Verification code sent to your email address.",
         email=norm_email,
-        expires_in_minutes=settings.OTP_EXPIRY_MINUTES
+        expires_in_minutes=settings.OTP_EXPIRY_MINUTES,
+        is_existing_user=is_existing
     )
 
 @router.post("/verify-otp", response_model=AuthResponseSchema, status_code=status.HTTP_200_OK)

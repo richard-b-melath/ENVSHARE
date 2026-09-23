@@ -73,7 +73,8 @@ export class TransferRelayClient {
     return {
       message: data.message,
       email: data.email,
-      expiresInMinutes: data.expires_in_minutes
+      expiresInMinutes: data.expires_in_minutes,
+      isExistingUser: Boolean(data.is_existing_user)
     };
   }
 
@@ -178,6 +179,22 @@ export class TransferRelayClient {
     return this.mapUserRecord(data);
   }
 
+  public async updateMyName(name: string): Promise<AuthUser> {
+    const res = await this.fetchImpl(`${this.baseUrl}/users/me/name`, {
+      method: 'PUT',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ name })
+    });
+
+    if (!res.ok) {
+      const errBody = await this.safeError(res);
+      throw new Error(`Failed to update name: ${errBody}`);
+    }
+
+    const data = await res.json();
+    return this.mapUserRecord(data);
+  }
+
   // ----------------- Legacy Public Key Endpoints -----------------
 
   public async registerPublicKey(
@@ -249,8 +266,11 @@ export class TransferRelayClient {
         salt: req.encrypted.salt,
         ephemeral_public_key: req.encrypted.ephemeralPublicKeyPem,
         key_derivation_mode: req.encrypted.keyDerivationMode,
-        variable_count: req.variableCount,
-        variable_names: req.variableNames,
+        transfer_type: req.transferType || 'variables',
+        variable_count: req.variableCount || 0,
+        variable_names: req.variableNames || [],
+        file_count: req.fileCount || 0,
+        file_names: req.fileNames || [],
         project_name: req.projectName,
         is_one_time: req.isOneTime,
         expires_at: req.expiresAt
@@ -397,8 +417,11 @@ export class TransferRelayClient {
         ephemeralPublicKeyPem: data.ephemeral_public_key,
         keyDerivationMode: data.key_derivation_mode
       },
-      variableCount: data.variable_count,
+      variableCount: data.variable_count || 0,
       variableNames: data.variable_names || [],
+      transferType: data.transfer_type || (data.file_count && data.file_count > 0 ? 'files' : 'variables'),
+      fileCount: data.file_count || 0,
+      fileNames: data.file_names || [],
       projectName: data.project_name,
       isOneTime: Boolean(data.is_one_time),
       createdAt: data.created_at,

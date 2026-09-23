@@ -55,7 +55,7 @@ export function registerReceiveTransferCommand(
         }
 
         // Add non-conflicting variables with default overwrite/add action
-        for (const v of payload.variables) {
+        for (const v of payload.variables || []) {
           if (!conflictKeys.has(v.key)) {
             resolutions.push({
               key: v.key,

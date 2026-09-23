@@ -23,21 +23,21 @@ import { registerAiSecretRequestCommand } from './commands/aiSecretRequestComman
 import { registerLoginCommand } from './commands/loginCommand.js';
 import { registerLogoutCommand } from './commands/logoutCommand.js';
 import { registerSettingsCommand } from './commands/settingsCommand.js';
+import { registerVaultEyeAndDetailsCommands } from './commands/vaultDetailsCommand.js';
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   // 1. Initialize core services
   const auditService = new AuditService();
   context.subscriptions.push(auditService);
 
-  const vaultService = new ExtensionVaultService(context, auditService);
-  await vaultService.initialize();
-
   const discoveryService = new EnvDiscoveryService();
   context.subscriptions.push(discoveryService);
 
-  // Read relay server URL from configuration
+  // Read backend relay server URL from configuration
+  const config = vscode.workspace.getConfiguration('envshare');
   const relayUrl =
-    vscode.workspace.getConfiguration('envshare').get<string>('relayServerUrl') ||
+    config.get<string>('backendUrl') ||
+    config.get<string>('relayServerUrl') ||
     'http://127.0.0.1:8000';
   const relayClient = new TransferRelayClient({ baseUrl: relayUrl });
 
@@ -48,6 +48,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Initialize authentication service (session + OTP)
   const authService = new AuthService(context, relayClient, identityService);
   await authService.initialize();
+
+  // Initialize per-user isolated vault service with active user identity
+  const vaultService = new ExtensionVaultService(context, auditService);
+  await vaultService.initialize(authService.getCurrentUser()?.userId || null);
 
   // Initialize transfer service
   const transferService = new ExtensionTransferService(
@@ -93,7 +97,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     statusBarItem.show();
   };
 
-  authService.onDidChangeAuth(() => updateStatusBar());
+  authService.onDidChangeAuth(async user => {
+    await vaultService.switchUser(user?.userId || null);
+    vaultTreeProvider.clearRevealed();
+    vaultTreeProvider.refresh();
+    updateStatusBar();
+  });
   updateStatusBar();
 
   // 4. Register Commands
@@ -103,12 +112,48 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     registerSettingsCommand(context, authService, identityService),
     registerSelectVariablesCommand(context, discoveryService, vaultService, auditService),
     registerViewVaultCommand(vaultService, auditService),
+    ...registerVaultEyeAndDetailsCommands(vaultService, vaultTreeProvider, auditService),
     registerShareVariablesCommand(transferService, vaultService, discoveryService, authService),
     registerReceiveTransferCommand(transferService),
     registerMyTransfersCommand(transferService),
     registerRevokeTransferCommand(transferService),
     registerRequestVariablesCommand(auditService),
     registerAiSecretRequestCommand(vaultService, discoveryService, auditService)
+  );
+
+  // Import Legacy Vault command (explicit user-initiated migration)
+  context.subscriptions.push(
+    vscode.commands.registerCommand('envshare.importLegacyVault', async () => {
+      const user = authService.getCurrentUser();
+      if (!user) {
+        vscode.window.showErrorMessage('You must be logged in to import a legacy vault.');
+        return;
+      }
+
+      const hasLegacy = await vaultService.hasLegacyVault();
+      if (!hasLegacy) {
+        vscode.window.showInformationMessage('No unmigrated legacy vault found.');
+        return;
+      }
+
+      const confirm = await vscode.window.showWarningMessage(
+        `Import unmigrated legacy vault secrets into your account (${user.email})?`,
+        { modal: true },
+        'Import Secrets'
+      );
+
+      if (confirm === 'Import Secrets') {
+        try {
+          const result = await vaultService.importLegacyVault();
+          vaultTreeProvider.refresh();
+          vscode.window.showInformationMessage(
+            `Successfully imported ${result.importedCount} legacy secrets into your vault.`
+          );
+        } catch (err: any) {
+          vscode.window.showErrorMessage(`Failed to import legacy vault: ${err?.message || err}`);
+        }
+      }
+    })
   );
 
   // Refresh command

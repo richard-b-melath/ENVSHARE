@@ -84,8 +84,8 @@ def test_full_alice_to_server_to_bob_e2e(client):
     secret_value = "sk_live_999888777e2etestvalue"
     transfer_id = str(uuid.uuid4())
     # Deterministic ISO timestamp
-    expiry_dt = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(microsecond=0)
-    expiry = expiry_dt.isoformat()
+    expiry_dt = (datetime.now(timezone.utc) + timedelta(hours=2))
+    expiry = expiry_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     nonce = os.urandom(16).hex()
 
     inner_payload = {

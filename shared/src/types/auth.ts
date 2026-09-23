@@ -22,6 +22,11 @@ export interface RequestOtpResponse {
   message: string;
   email: string;
   expiresInMinutes: number;
+  isExistingUser?: boolean;
+}
+
+export interface UpdateNameRequest {
+  name: string;
 }
 
 export interface UserSearchResult {

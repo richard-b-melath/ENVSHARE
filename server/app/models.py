@@ -54,8 +54,11 @@ class TransferRecord(Base):
     key_derivation_mode = Column(String(64), nullable=False, default="ecdh-hkdf-p256")
 
     # Non-sensitive metadata headers
+    transfer_type = Column(String(32), default="variables", nullable=False)
     variable_count = Column(Integer, nullable=False, default=0)
     variable_names_json = Column(Text, nullable=False, default="[]")
+    file_count = Column(Integer, nullable=False, default=0)
+    file_names_json = Column(Text, nullable=False, default="[]")
     project_name = Column(String(256), nullable=True)
     is_one_time = Column(Boolean, default=True, nullable=False)
 
@@ -75,6 +78,17 @@ class TransferRecord(Base):
     @variable_names.setter
     def variable_names(self, val):
         self.variable_names_json = json.dumps(val or [])
+
+    @property
+    def file_names(self):
+        try:
+            return json.loads(self.file_names_json)
+        except Exception:
+            return []
+
+    @file_names.setter
+    def file_names(self, val):
+        self.file_names_json = json.dumps(val or [])
 
     def is_expired(self) -> bool:
         now = datetime.now(timezone.utc)

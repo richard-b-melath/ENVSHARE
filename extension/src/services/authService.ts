@@ -132,6 +132,18 @@ export class AuthService {
     }
   }
 
+  public async updateName(name: string): Promise<AuthUser> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error('Name cannot be empty.');
+    }
+    const updatedUser = await this.relayClient.updateMyName(trimmed);
+    this.currentUser = updatedUser;
+    await this.context.secrets.store(SECRET_KEY_AUTH_USER, JSON.stringify(updatedUser));
+    this._onDidChangeAuth.fire(updatedUser);
+    return updatedUser;
+  }
+
   public async logout(): Promise<void> {
     try {
       await this.relayClient.logout();

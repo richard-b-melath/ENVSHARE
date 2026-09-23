@@ -141,28 +141,42 @@ export class VariableSelectorWebview {
       return;
     }
 
-    let savedCount = 0;
-    for (const key of selectedKeys) {
-      const v = currentFile.parseResult.variables.find(item => item.key === key);
-      const state = this.selectedVars.get(key);
-      if (v && v.value !== undefined) {
-        await this.vaultService.setSecret(v.key, v.value, {
-          comment: state?.comment || v.comment,
-          projectId: vscode.workspace.name
-        });
-        savedCount++;
+    try {
+      let savedCount = 0;
+      for (const key of selectedKeys) {
+        const v = currentFile.parseResult.variables.find(item => item.key === key);
+        const state = this.selectedVars.get(key);
+        if (v && v.value !== undefined) {
+          await this.vaultService.setSecret(v.key, v.value, {
+            comment: state?.comment || v.comment,
+            projectId: vscode.workspace.name
+          });
+          savedCount++;
+        }
+      }
+
+      this.auditService.logEvent('secret.created', 'secret', 'batch', {
+        metadata: { count: savedCount, file: currentFile.relativePath }
+      });
+
+      vscode.window.showInformationMessage(
+        `EnvShare: Successfully encrypted and saved ${savedCount} variable${savedCount === 1 ? '' : 's'} to your Local Vault.`
+      );
+
+      vscode.commands.executeCommand('envshare.refresh');
+    } catch (err: any) {
+      if (err?.message?.includes('No authenticated user session')) {
+        const choice = await vscode.window.showInformationMessage(
+          'You need to log in to save secrets to your personal encrypted vault.',
+          'Log In'
+        );
+        if (choice === 'Log In') {
+          vscode.commands.executeCommand('envshare.login');
+        }
+      } else {
+        vscode.window.showErrorMessage(`Failed to save to vault: ${err?.message || err}`);
       }
     }
-
-    this.auditService.logEvent('secret.created', 'secret', 'batch', {
-      metadata: { count: savedCount, file: currentFile.relativePath }
-    });
-
-    vscode.window.showInformationMessage(
-      `EnvShare: Successfully encrypted and saved ${savedCount} variable${savedCount === 1 ? '' : 's'} to your Local Vault.`
-    );
-
-    vscode.commands.executeCommand('envshare.refresh');
   }
 
   private async handlePrepareShare(): Promise<void> {

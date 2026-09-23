@@ -83,6 +83,7 @@ describe('Phase 2 Transfer Cryptography & Key Management', () => {
     assert.strictEqual(decrypted.transferId, transferId);
     assert.strictEqual(decrypted.senderId, alice.userId);
     assert.strictEqual(decrypted.recipientId, bob.userId);
+    assert.ok(decrypted.variables);
     assert.strictEqual(decrypted.variables.length, 2);
     assert.strictEqual(decrypted.variables[0].key, 'STRIPE_SECRET_KEY');
     assert.strictEqual(decrypted.variables[0].value, 'sk_live_998877665544332211');
@@ -345,6 +346,7 @@ describe('Phase 2 Transfer Cryptography & Key Management', () => {
       { passphrase }
     );
 
+    assert.ok(decrypted.variables);
     assert.strictEqual(decrypted.variables[0].key, 'DATABASE_PASSWORD');
     assert.strictEqual(decrypted.variables[0].value, 'SuperSecretDbPass123!');
 
@@ -432,7 +434,68 @@ describe('Phase 2 Transfer Cryptography & Key Management', () => {
     );
 
     assert.strictEqual(decrypted.transferId, transferId);
+    assert.ok(decrypted.variables);
     assert.strictEqual(decrypted.variables[0].key, 'API_SECRET');
     assert.strictEqual(decrypted.variables[0].value, 'top-secret-123');
+  });
+
+  it('should encrypt and decrypt file transfers preserving relative paths and zero-knowledge', () => {
+    const transferId = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + 3600_000).toISOString();
+
+    const payload: TransferDecryptedPayload = {
+      transferId,
+      senderId: alice.userId,
+      recipientId: bob.userId,
+      projectName: 'ecommerce-api',
+      transferType: 'files',
+      createdAt: new Date().toISOString(),
+      expiresAt,
+      nonce: crypto.randomBytes(16).toString('hex'),
+      files: [
+        {
+          relativePath: 'config/development.json',
+          fileName: 'development.json',
+          content: JSON.stringify({ database: { host: 'localhost', port: 5432 } }),
+          encoding: 'utf8',
+          sizeBytes: 45
+        },
+        {
+          relativePath: 'services/api/config.yaml',
+          fileName: 'config.yaml',
+          content: 'env: production\nport: 8080',
+          encoding: 'utf8',
+          sizeBytes: 27
+        }
+      ]
+    };
+
+    const encrypted = encryptTransferPayload(payload, {
+      mode: 'ecdh-hkdf-p256',
+      recipientPublicKeyPem: bob.publicKeyPem
+    });
+
+    // Bob decrypts
+    const decrypted = decryptTransferPayload(
+      encrypted,
+      {
+        transferId,
+        senderId: alice.userId,
+        recipientId: bob.userId,
+        expiresAt
+      },
+      {
+        recipientPrivateKeyPem: bob.privateKeyPem
+      }
+    );
+
+    assert.strictEqual(decrypted.transferId, transferId);
+    assert.strictEqual(decrypted.transferType, 'files');
+    assert.ok(decrypted.files);
+    assert.strictEqual(decrypted.files.length, 2);
+    assert.strictEqual(decrypted.files[0].relativePath, 'config/development.json');
+    assert.strictEqual(decrypted.files[0].fileName, 'development.json');
+    assert.strictEqual(decrypted.files[1].relativePath, 'services/api/config.yaml');
+    assert.strictEqual(decrypted.files[1].fileName, 'config.yaml');
   });
 });

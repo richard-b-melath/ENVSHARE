@@ -2,6 +2,15 @@ import * as vscode from 'vscode';
 import { AuthService } from '../services/authService.js';
 import { IdentityService } from '../services/identityService.js';
 
+function escapeHtml(str: string): string {
+  return (str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
 export class SettingsWebview {
   public static currentPanel: SettingsWebview | undefined;
   private readonly panel: vscode.WebviewPanel;
@@ -28,6 +37,9 @@ export class SettingsWebview {
           case 'login':
             this.panel.dispose();
             vscode.commands.executeCommand('envshare.login');
+            break;
+          case 'saveName':
+            await this.handleSaveName(message.name);
             break;
           case 'copyFingerprint':
             if (message.fingerprint) {
@@ -94,10 +106,39 @@ export class SettingsWebview {
     }
   }
 
+  private async handleSaveName(name: string): Promise<void> {
+    const trimmed = (name || '').trim();
+    if (!trimmed) {
+      vscode.window.showErrorMessage('Name cannot be empty.');
+      this.panel.webview.postMessage({
+        command: 'nameError',
+        message: 'Name cannot be empty.'
+      });
+      return;
+    }
+
+    this.panel.webview.postMessage({ command: 'setNameSaving', saving: true });
+
+    try {
+      const updated = await this.authService.updateName(trimmed);
+      vscode.window.showInformationMessage(`Display name updated to "${updated.name}".`);
+      await this.render();
+    } catch (err: any) {
+      const errorMsg = err?.message || 'Failed to update name.';
+      vscode.window.showErrorMessage(`Failed to update name: ${errorMsg}`);
+      this.panel.webview.postMessage({
+        command: 'nameError',
+        message: errorMsg
+      });
+    } finally {
+      this.panel.webview.postMessage({ command: 'setNameSaving', saving: false });
+    }
+  }
+
   private async render(): Promise<void> {
     const user = this.authService.getCurrentUser();
-    const identity = this.identityService.getIdentity();
-    const relayUrl = vscode.workspace.getConfiguration('envshare').get<string>('serverUrl') || 'http://127.0.0.1:8000';
+    const config = vscode.workspace.getConfiguration('envshare');
+    const relayUrl = config.get<string>('backendUrl') || config.get<string>('relayServerUrl') || config.get<string>('serverUrl') || 'http://127.0.0.1:8000';
     const isRelayHealthy = await this.authService.getRelayClient().healthCheck();
 
     this.panel.webview.html = `<!DOCTYPE html>
@@ -115,6 +156,8 @@ export class SettingsWebview {
       --primary: var(--vscode-button-background, #89b4fa);
       --primary-fg: var(--vscode-button-foreground, #11111b);
       --primary-hover: var(--vscode-button-hoverBackground, #b4befe);
+      --input-bg: var(--vscode-input-background, #11111b);
+      --input-border: var(--vscode-input-border, #45475a);
       --error-bg: rgba(243, 139, 168, 0.15);
       --error-fg: #f38ba8;
       --success-bg: rgba(166, 227, 161, 0.15);
@@ -231,6 +274,11 @@ export class SettingsWebview {
       background: var(--primary-hover);
     }
 
+    .btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
     .btn-danger {
       background: rgba(243, 139, 168, 0.2);
       color: #f38ba8;
@@ -251,11 +299,63 @@ export class SettingsWebview {
     .btn-secondary:hover {
       background: rgba(255, 255, 255, 0.15);
     }
+
+    .edit-box {
+      padding: 12px 14px;
+      background: rgba(0, 0, 0, 0.15);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-top: 8px;
+    }
+
+    .input-field {
+      width: 100%;
+      padding: 8px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--input-border);
+      background: var(--input-bg);
+      color: var(--fg);
+      font-size: 13px;
+      outline: none;
+      margin-top: 6px;
+      margin-bottom: 10px;
+    }
+
+    .input-field:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(137, 180, 250, 0.2);
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .name-error {
+      color: var(--error-fg);
+      font-size: 12px;
+      margin-bottom: 8px;
+      display: none;
+    }
+
+    .spinner {
+      border: 2px solid rgba(255, 255, 255, 0.2);
+      border-radius: 50%;
+      border-top: 2px solid currentColor;
+      width: 12px;
+      height: 12px;
+      animation: spin 0.8s linear infinite;
+      display: inline-block;
+    }
+
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
   </style>
 </head>
 <body>
   <div class="header">
-    <h1><span>🔒</span> EnvShare Settings</h1>
+    <h1>EnvShare Settings</h1>
     ${
       user
         ? `<button id="logoutBtn" class="btn btn-danger">Log Out</button>`
@@ -269,19 +369,39 @@ export class SettingsWebview {
     <!-- Authenticated Account Profile -->
     <div class="card">
       <div class="card-title">👤 Authenticated Account</div>
-      <div class="prop-row">
-        <span class="prop-label">Full Name</span>
-        <span class="prop-val">${user.name}</span>
+      
+      <!-- Name Display Row -->
+      <div id="nameDisplayRow" class="prop-row">
+        <div>
+          <div class="prop-label">Name</div>
+          <div id="nameValDisplay" class="prop-val" style="margin-top: 2px;">${escapeHtml(user.name)}</div>
+        </div>
+        <button id="changeNameBtn" class="btn btn-secondary" style="font-size: 12px; padding: 4px 10px;">Change name</button>
       </div>
+
+      <!-- Name Edit Form (Hidden by default) -->
+      <div id="nameEditContainer" class="edit-box hidden">
+        <div class="prop-label" style="font-weight: 600; color: var(--fg);">Change your name</div>
+        <input type="text" id="nameInput" class="input-field" value="${escapeHtml(user.name)}" placeholder="Enter your name" />
+        <div id="nameErrorAlert" class="name-error"></div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <button id="cancelNameBtn" class="btn btn-secondary" style="font-size: 12px; padding: 5px 12px;">Cancel</button>
+          <button id="saveNameBtn" class="btn" style="font-size: 12px; padding: 5px 14px;">
+            <span id="saveNameSpinner" class="spinner hidden"></span>
+            <span id="saveNameText">Save</span>
+          </button>
+        </div>
+      </div>
+
       <div class="prop-row">
         <span class="prop-label">Email</span>
         <span class="prop-val">
-          ${user.email} <span class="badge badge-success">✓ Verified</span>
+          ${escapeHtml(user.email)} <span class="badge badge-success">✓ Verified</span>
         </span>
       </div>
       <div class="prop-row">
         <span class="prop-label">Account User ID</span>
-        <span class="prop-val">${user.userId}</span>
+        <span class="prop-val">${escapeHtml(user.userId)}</span>
       </div>
       <div class="prop-row">
         <span class="prop-label">Account Created</span>
@@ -314,10 +434,10 @@ export class SettingsWebview {
     </div>
     <div class="prop-row">
       <span class="prop-label">Key Fingerprint</span>
-      <span class="prop-val" style="font-size: 11px;">${identity?.fingerprint || 'Not Generated'}</span>
+      <span class="prop-val" style="font-size: 11px;">${identity?.fingerprint ? escapeHtml(identity.fingerprint) : 'Not Generated'}</span>
     </div>
     <div style="margin-top: 14px; text-align: right;">
-      <button id="copyFingerprintBtn" class="btn btn-secondary" data-fp="${identity?.fingerprint || ''}">
+      <button id="copyFingerprintBtn" class="btn btn-secondary" data-fp="${identity?.fingerprint ? escapeHtml(identity.fingerprint) : ''}">
         Copy Fingerprint
       </button>
     </div>
@@ -328,7 +448,7 @@ export class SettingsWebview {
     <div class="card-title">🌐 Transfer Relay Service</div>
     <div class="prop-row">
       <span class="prop-label">Relay URL</span>
-      <span class="prop-val">${relayUrl}</span>
+      <span class="prop-val">${escapeHtml(relayUrl)}</span>
     </div>
     <div class="prop-row">
       <span class="prop-label">Service Status</span>
@@ -373,6 +493,81 @@ export class SettingsWebview {
         vscode.postMessage({ command: 'copyFingerprint', fingerprint: fp });
       });
     }
+
+    // Change Name Interactions
+    const changeNameBtn = document.getElementById('changeNameBtn');
+    const nameEditContainer = document.getElementById('nameEditContainer');
+    const nameInput = document.getElementById('nameInput');
+    const cancelNameBtn = document.getElementById('cancelNameBtn');
+    const saveNameBtn = document.getElementById('saveNameBtn');
+    const saveNameSpinner = document.getElementById('saveNameSpinner');
+    const saveNameText = document.getElementById('saveNameText');
+    const nameErrorAlert = document.getElementById('nameErrorAlert');
+
+    if (changeNameBtn && nameEditContainer && nameInput) {
+      changeNameBtn.addEventListener('click', () => {
+        nameEditContainer.classList.remove('hidden');
+        nameErrorAlert.style.display = 'none';
+        nameInput.focus();
+        nameInput.select();
+      });
+
+      cancelNameBtn.addEventListener('click', () => {
+        nameEditContainer.classList.add('hidden');
+        nameErrorAlert.style.display = 'none';
+      });
+
+      function submitNameChange() {
+        const newName = nameInput.value.trim();
+        if (!newName) {
+          nameErrorAlert.textContent = 'Name cannot be empty.';
+          nameErrorAlert.style.display = 'block';
+          return;
+        }
+        nameErrorAlert.style.display = 'none';
+        vscode.postMessage({ command: 'saveName', name: newName });
+      }
+
+      saveNameBtn.addEventListener('click', submitNameChange);
+
+      nameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          submitNameChange();
+        } else if (e.key === 'Escape') {
+          nameEditContainer.classList.add('hidden');
+          nameErrorAlert.style.display = 'none';
+        }
+      });
+    }
+
+    window.addEventListener('message', (event) => {
+      const msg = event.data;
+      switch (msg.command) {
+        case 'setNameSaving':
+          if (saveNameBtn && saveNameSpinner && saveNameText && nameInput && cancelNameBtn) {
+            if (msg.saving) {
+              saveNameBtn.disabled = true;
+              cancelNameBtn.disabled = true;
+              nameInput.disabled = true;
+              saveNameSpinner.classList.remove('hidden');
+              saveNameText.textContent = 'Saving...';
+            } else {
+              saveNameBtn.disabled = false;
+              cancelNameBtn.disabled = false;
+              nameInput.disabled = false;
+              saveNameSpinner.classList.add('hidden');
+              saveNameText.textContent = 'Save';
+            }
+          }
+          break;
+        case 'nameError':
+          if (nameErrorAlert) {
+            nameErrorAlert.textContent = msg.message || 'Failed to update name.';
+            nameErrorAlert.style.display = 'block';
+          }
+          break;
+      }
+    });
   </script>
 </body>
 </html>`;
@@ -389,3 +584,4 @@ export class SettingsWebview {
     }
   }
 }
+

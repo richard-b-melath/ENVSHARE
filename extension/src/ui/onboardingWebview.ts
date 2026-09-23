@@ -77,9 +77,11 @@ export class OnboardingWebview {
     return OnboardingWebview.currentPanel;
   }
 
-  private async handleRequestCode(email: string, name: string): Promise<void> {
-    this.email = email.trim().toLowerCase();
-    this.name = name.trim();
+  private async handleRequestCode(email: string, name?: string): Promise<void> {
+    this.email = (email || '').trim().toLowerCase();
+    if (name) {
+      this.name = name.trim();
+    }
 
     if (!this.email || !this.email.includes('@')) {
       this.panel.webview.postMessage({
@@ -97,7 +99,8 @@ export class OnboardingWebview {
         command: 'codeSent',
         email: this.email,
         expiresInMinutes: res.expiresInMinutes,
-        message: res.message
+        message: res.message,
+        isExistingUser: Boolean(res.isExistingUser)
       });
     } catch (err: any) {
       this.panel.webview.postMessage({
@@ -109,7 +112,7 @@ export class OnboardingWebview {
     }
   }
 
-  private async handleVerifyCode(email: string, otp: string, name: string): Promise<void> {
+  private async handleVerifyCode(email: string, otp: string, name?: string): Promise<void> {
     const cleanOtp = (otp || '').trim();
     if (cleanOtp.length !== 6 || !/^\d+$/.test(cleanOtp)) {
       this.panel.webview.postMessage({
@@ -184,7 +187,7 @@ export class OnboardingWebview {
 
     .container {
       width: 100%;
-      max-width: 460px;
+      max-width: 440px;
       background: var(--card-bg);
       border: 1px solid var(--border);
       border-radius: 12px;
@@ -201,13 +204,6 @@ export class OnboardingWebview {
     .header {
       text-align: center;
       margin-bottom: 24px;
-    }
-
-    .logo-icon {
-      font-size: 40px;
-      margin-bottom: 8px;
-      display: inline-block;
-      filter: drop-shadow(0 4px 12px rgba(137, 180, 250, 0.4));
     }
 
     h1 {
@@ -240,7 +236,7 @@ export class OnboardingWebview {
     input[type="text"],
     input[type="email"] {
       width: 100%;
-      padding: 10px 14px;
+      padding: 11px 14px;
       border-radius: 6px;
       border: 1px solid var(--input-border);
       background: var(--input-bg);
@@ -361,7 +357,6 @@ export class OnboardingWebview {
 <body>
   <div class="container">
     <div class="header">
-      <div class="logo-icon">🔒</div>
       <h1>Welcome to EnvShare</h1>
       <p class="subtitle">Secure, Zero-Knowledge Environment Variable Transfer</p>
     </div>
@@ -369,31 +364,48 @@ export class OnboardingWebview {
     <div id="errorAlert" class="alert alert-error"></div>
     <div id="successAlert" class="alert alert-success"></div>
 
-    <!-- Step 1: Request Code Form -->
-    <div id="step1View" class="step-view">
+    <!-- Step 1: Email Input View -->
+    <div id="emailStepView" class="step-view">
       <div class="form-group">
-        <label for="nameInput">Full Name</label>
-        <input type="text" id="nameInput" placeholder="e.g. Richard" value="${this.name}" autofocus />
+        <label for="emailInput">Email</label>
+        <input type="email" id="emailInput" placeholder="name@example.com" value="${this.email}" autofocus />
       </div>
 
-      <div class="form-group">
-        <label for="emailInput">Email Address</label>
-        <input type="email" id="emailInput" placeholder="e.g. richard@example.com" value="${this.email}" />
-      </div>
-
-      <button id="sendOtpBtn" class="btn">
-        <span id="sendOtpSpinner" class="spinner hidden"></span>
-        <span id="sendOtpText">Send verification code</span>
+      <button id="continueEmailBtn" class="btn">
+        <span id="emailSpinner" class="spinner hidden"></span>
+        <span id="continueEmailText">Continue</span>
       </button>
 
       <p class="footer-note">
-        We will send a 6-digit one-time password (OTP) to verify your developer account. No plaintext secrets or passwords are ever stored.
+        We will send a 6-digit one-time password (OTP) to verify your identity.
       </p>
     </div>
 
-    <!-- Step 2: Verify Code Form -->
-    <div id="step2View" class="step-view hidden">
-      <div class="form-group" style="text-align: center; margin-bottom: 12px;">
+    <!-- Step 2: Name Prompt View (New Accounts Only) -->
+    <div id="nameStepView" class="step-view hidden">
+      <div style="text-align: center; margin-bottom: 16px;">
+        <h2 style="font-size: 17px; font-weight: 600; margin-bottom: 4px;">What should we call you?</h2>
+        <p style="font-size: 12px; color: var(--vscode-descriptionForeground);">Please enter your name to complete your profile.</p>
+      </div>
+
+      <div class="form-group">
+        <label for="nameInput">Name</label>
+        <input type="text" id="nameInput" placeholder="e.g. Richard" value="${this.name}" />
+      </div>
+
+      <button id="continueNameBtn" class="btn">
+        <span id="nameSpinner" class="spinner hidden"></span>
+        <span>Continue</span>
+      </button>
+
+      <div style="text-align: center; margin-top: 12px;">
+        <button id="backToEmailBtn" class="btn-link">Use a different email</button>
+      </div>
+    </div>
+
+    <!-- Step 3: OTP Verification View -->
+    <div id="otpStepView" class="step-view hidden">
+      <div class="form-group" style="text-align: center; margin-bottom: 14px;">
         <p style="font-size: 13px; color: var(--vscode-descriptionForeground);">Enter the 6-digit code sent to</p>
         <p style="font-size: 14px; font-weight: bold; margin-top: 2px;" id="targetEmailDisplay"></p>
         <button id="changeEmailBtn" class="btn-link">Change email</button>
@@ -418,16 +430,21 @@ export class OnboardingWebview {
   <script>
     const vscode = acquireVsCodeApi();
 
-    const step1View = document.getElementById('step1View');
-    const step2View = document.getElementById('step2View');
-    const nameInput = document.getElementById('nameInput');
+    const emailStepView = document.getElementById('emailStepView');
+    const nameStepView = document.getElementById('nameStepView');
+    const otpStepView = document.getElementById('otpStepView');
+
     const emailInput = document.getElementById('emailInput');
+    const nameInput = document.getElementById('nameInput');
     const otpInput = document.getElementById('otpInput');
     const targetEmailDisplay = document.getElementById('targetEmailDisplay');
 
-    const sendOtpBtn = document.getElementById('sendOtpBtn');
-    const sendOtpText = document.getElementById('sendOtpText');
-    const sendOtpSpinner = document.getElementById('sendOtpSpinner');
+    const continueEmailBtn = document.getElementById('continueEmailBtn');
+    const continueEmailText = document.getElementById('continueEmailText');
+    const emailSpinner = document.getElementById('emailSpinner');
+
+    const continueNameBtn = document.getElementById('continueNameBtn');
+    const backToEmailBtn = document.getElementById('backToEmailBtn');
 
     const verifyOtpBtn = document.getElementById('verifyOtpBtn');
     const verifyText = document.getElementById('verifyText');
@@ -442,6 +459,7 @@ export class OnboardingWebview {
 
     let currentEmail = '';
     let currentName = '';
+    let isExistingUser = false;
     let timerInterval = null;
 
     function showError(msg) {
@@ -459,6 +477,13 @@ export class OnboardingWebview {
     function hideAlerts() {
       errorAlert.style.display = 'none';
       successAlert.style.display = 'none';
+    }
+
+    function showView(viewToShow) {
+      emailStepView.classList.add('hidden');
+      nameStepView.classList.add('hidden');
+      otpStepView.classList.add('hidden');
+      viewToShow.classList.remove('hidden');
     }
 
     function startCooldown(seconds) {
@@ -480,21 +505,53 @@ export class OnboardingWebview {
       }, 1000);
     }
 
-    sendOtpBtn.addEventListener('click', () => {
+    // Email Step submission
+    continueEmailBtn.addEventListener('click', () => {
       hideAlerts();
-      currentName = nameInput.value.trim();
       currentEmail = emailInput.value.trim();
-      if (!currentEmail) {
-        showError('Please enter your email address.');
+      if (!currentEmail || !currentEmail.includes('@')) {
+        showError('Please enter a valid email address.');
         return;
       }
       vscode.postMessage({
         command: 'requestCode',
-        email: currentEmail,
-        name: currentName
+        email: currentEmail
       });
     });
 
+    emailInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        continueEmailBtn.click();
+      }
+    });
+
+    // Name Step submission (New Accounts)
+    continueNameBtn.addEventListener('click', () => {
+      hideAlerts();
+      currentName = nameInput.value.trim();
+      if (!currentName) {
+        showError('Please enter your name.');
+        return;
+      }
+      showView(otpStepView);
+      targetEmailDisplay.textContent = currentEmail;
+      otpInput.value = '';
+      otpInput.focus();
+    });
+
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        continueNameBtn.click();
+      }
+    });
+
+    backToEmailBtn.addEventListener('click', () => {
+      hideAlerts();
+      showView(emailStepView);
+      emailInput.focus();
+    });
+
+    // OTP Step submission
     verifyOtpBtn.addEventListener('click', () => {
       hideAlerts();
       const code = otpInput.value.trim();
@@ -516,23 +573,10 @@ export class OnboardingWebview {
       }
     });
 
-    nameInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        emailInput.focus();
-      }
-    });
-
-    emailInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        sendOtpBtn.click();
-      }
-    });
-
     changeEmailBtn.addEventListener('click', () => {
       hideAlerts();
       clearInterval(timerInterval);
-      step2View.classList.add('hidden');
-      step1View.classList.remove('hidden');
+      showView(emailStepView);
       emailInput.focus();
     });
 
@@ -550,26 +594,37 @@ export class OnboardingWebview {
       switch (msg.command) {
         case 'setLoading':
           if (msg.loading) {
-            sendOtpBtn.disabled = true;
-            sendOtpSpinner.classList.remove('hidden');
+            continueEmailBtn.disabled = true;
+            emailSpinner.classList.remove('hidden');
+            continueNameBtn.disabled = true;
             verifyOtpBtn.disabled = true;
             verifySpinner.classList.remove('hidden');
           } else {
-            sendOtpBtn.disabled = false;
-            sendOtpSpinner.classList.add('hidden');
+            continueEmailBtn.disabled = false;
+            emailSpinner.classList.add('hidden');
+            continueNameBtn.disabled = false;
             verifyOtpBtn.disabled = false;
             verifySpinner.classList.add('hidden');
           }
           break;
 
         case 'codeSent':
-          step1View.classList.add('hidden');
-          step2View.classList.remove('hidden');
+          isExistingUser = Boolean(msg.isExistingUser);
           targetEmailDisplay.textContent = msg.email;
-          otpInput.value = '';
-          otpInput.focus();
-          showSuccess('Verification code dispatched to ' + msg.email);
           startCooldown(60);
+
+          if (isExistingUser) {
+            // Existing user: continue directly to OTP
+            showView(otpStepView);
+            otpInput.value = '';
+            otpInput.focus();
+            showSuccess('Verification code sent to ' + msg.email);
+          } else {
+            // New user: ask "What should we call you?"
+            showView(nameStepView);
+            nameInput.focus();
+            showSuccess('Verification code sent to ' + msg.email);
+          }
           break;
 
         case 'showError':
@@ -577,7 +632,7 @@ export class OnboardingWebview {
           break;
 
         case 'success':
-          showSuccess('Successfully authenticated as ' + msg.user.name + '! Finishing setup...');
+          showSuccess('Successfully connected as ' + msg.user.name + '! Finishing setup...');
           break;
       }
     });

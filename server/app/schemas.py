@@ -20,6 +20,11 @@ class RequestOtpResponseSchema(BaseModel):
     message: str
     email: str
     expires_in_minutes: int
+    is_existing_user: bool = False
+
+
+class UpdateNameRequestSchema(BaseModel):
+    name: str = Field(..., min_length=1, max_length=256)
 
 
 class VerifyOtpRequestSchema(BaseModel):
@@ -80,8 +85,11 @@ class CreateTransferRequestSchema(BaseModel):
     salt: str = Field(..., min_length=1)
     ephemeral_public_key: Optional[str] = None
     key_derivation_mode: str = Field(default="ecdh-hkdf-p256")
+    transfer_type: str = Field(default="variables")
     variable_count: int = Field(default=0, ge=0)
     variable_names: List[str] = Field(default_factory=list)
+    file_count: int = Field(default=0, ge=0)
+    file_names: List[str] = Field(default_factory=list)
     project_name: Optional[str] = None
     is_one_time: bool = Field(default=True)
     expires_at: datetime = Field(..., description="ISO 8601 expiration timestamp")
@@ -112,8 +120,11 @@ class TransferResponseSchema(BaseModel):
     salt: str
     ephemeral_public_key: Optional[str] = None
     key_derivation_mode: str
-    variable_count: int
-    variable_names: List[str]
+    transfer_type: str = "variables"
+    variable_count: int = 0
+    variable_names: List[str] = Field(default_factory=list)
+    file_count: int = 0
+    file_names: List[str] = Field(default_factory=list)
     project_name: Optional[str] = None
     is_one_time: bool
     created_at: str

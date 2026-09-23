@@ -4,11 +4,27 @@
   "description": "Secure, local-first environment-variable access and sharing tool for developers and AI coding agents",
   "version": "0.2.1",
   "publisher": "envshare",
-  "type": "module",
+  "icon": "media/icon.png",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/richard-b-melath/ENVSHARE.git"
+  },
+  "keywords": [
+    "env",
+    "dotenv",
+    "secrets",
+    "vault",
+    "security",
+    "zero-knowledge",
+    "encryption",
+    "sharing"
+  ],
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
+    "Security",
     "Programming Languages",
     "Other"
   ],
@@ -21,10 +37,10 @@
     "configuration": {
       "title": "EnvShare",
       "properties": {
-        "envshare.relayServerUrl": {
+        "envshare.backendUrl": {
           "type": "string",
           "default": "http://127.0.0.1:8000",
-          "description": "URL of the EnvShare Zero-Knowledge Transfer Relay server"
+          "description": "URL of the EnvShare Zero-Knowledge Relay backend (e.g. https://envshare-relay.onrender.com or http://127.0.0.1:8000)"
         },
         "envshare.userEmail": {
           "type": "string",
@@ -128,6 +144,26 @@
         "command": "envshare.deleteSecretFromVault",
         "title": "EnvShare: Delete Secret from Vault",
         "icon": "$(trash)"
+      },
+      {
+        "command": "envshare.showVaultSecret",
+        "title": "Show secret",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "envshare.hideVaultSecret",
+        "title": "Hide secret",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "envshare.copyVaultSecret",
+        "title": "Copy secret value",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "envshare.viewVaultSecretDetails",
+        "title": "View secret details",
+        "icon": "$(info)"
       }
     ],
     "menus": {
@@ -165,26 +201,48 @@
           "group": "inline"
         },
         {
-          "command": "envshare.deleteSecretFromVault",
+          "command": "envshare.showVaultSecret",
           "when": "view == envshare.vaultView && viewItem == vaultSecret",
-          "group": "inline"
+          "group": "inline@1"
+        },
+        {
+          "command": "envshare.hideVaultSecret",
+          "when": "view == envshare.vaultView && viewItem == vaultSecretRevealed",
+          "group": "inline@1"
+        },
+        {
+          "command": "envshare.copyVaultSecret",
+          "when": "view == envshare.vaultView && (viewItem == vaultSecret || viewItem == vaultSecretRevealed)",
+          "group": "inline@2"
+        },
+        {
+          "command": "envshare.viewVaultSecretDetails",
+          "when": "view == envshare.vaultView && (viewItem == vaultSecret || viewItem == vaultSecretRevealed)",
+          "group": "inline@3"
+        },
+        {
+          "command": "envshare.deleteSecretFromVault",
+          "when": "view == envshare.vaultView && (viewItem == vaultSecret || viewItem == vaultSecretRevealed)",
+          "group": "inline@4"
         }
       ]
     }
   },
   "scripts": {
-    "vscode:prepublish": "npm run build",
-    "build": "tsc",
+    "vscode:prepublish": "npm run package",
+    "compile": "tsc",
+    "bundle": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node18",
+    "package": "npm --prefix ../shared run build && npm run bundle",
+    "build": "npm run package",
     "watch": "tsc -watch",
     "typecheck": "tsc --noEmit",
     "test": "tsc --noEmit"
   },
-  "dependencies": {
-    "@envshare/shared": "file:../shared"
-  },
   "devDependencies": {
     "@types/node": "^20.12.7",
     "@types/vscode": "^1.85.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.4.5"
   }
 }
+
