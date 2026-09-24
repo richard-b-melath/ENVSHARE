@@ -3,11 +3,12 @@ import logging
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from typing import List, Dict, Optional
+import httpx
 from ..config import settings
 
 logger = logging.getLogger(__name__)
 
-# In-memory mailbox for automated tests and development without SMTP credentials
+# In-memory mailbox for automated tests and development without external credentials
 TEST_MAILBOX: List[Dict[str, str]] = []
 
 def get_latest_otp(to_email: str) -> Optional[str]:
@@ -22,10 +23,84 @@ def clear_test_mailbox():
     """Clears in-memory test mailbox."""
     TEST_MAILBOX.clear()
 
+def _send_via_resend(to_email: str, subject: str, text_body: str, html_body: str) -> bool:
+    """
+    Sends email via Resend REST API over outbound HTTPS (port 443).
+    Endpoint: POST https://api.resend.com/emails
+    """
+    url = "https://api.resend.com/emails"
+    headers = {
+        "Authorization": f"Bearer {settings.RESEND_API_KEY}",
+        "Content-Type": "application/json"
+    }
+    from_email = settings.RESEND_FROM_EMAIL or "EnvShare <onboarding@resend.dev>"
+    payload = {
+        "from": from_email,
+        "to": [to_email],
+        "subject": subject,
+        "html": html_body,
+        "text": text_body
+    }
+
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.post(url, json=payload, headers=headers)
+
+        if 200 <= resp.status_code < 300:
+            logger.info(f"Successfully dispatched verification email via Resend HTTPS API to {to_email}")
+            return True
+        else:
+            # Extract safe diagnostic information without leaking secret credentials or payload content
+            error_detail = ""
+            try:
+                err_json = resp.json()
+                err_name = err_json.get("name", "ResendError")
+                err_msg = err_json.get("message", "")
+                error_detail = f"[{err_name}: {err_msg}]" if err_msg else f"[{err_name}]"
+            except Exception:
+                error_detail = ""
+
+            logger.error(
+                f"Failed to dispatch email via Resend HTTPS API (HTTP {resp.status_code}) to {to_email} {error_detail}".strip()
+            )
+            return False
+    except Exception as e:
+        logger.error(f"Network exception communicating with Resend HTTPS API for {to_email}: {type(e).__name__}")
+        return False
+
+def _send_via_smtp(to_email: str, subject: str, text_body: str, html_body: str) -> bool:
+    """
+    Sends email via direct SMTP with STARTTLS (port 587).
+    Used as local development fallback or custom SMTP setups.
+    """
+    try:
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = subject
+        msg["From"] = settings.SMTP_FROM or settings.SMTP_USERNAME
+        msg["To"] = to_email
+
+        msg.attach(MIMEText(text_body, "plain", "utf-8"))
+        msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+        with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
+            if settings.SMTP_TLS:
+                server.starttls()
+            server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+            server.sendmail(msg["From"], [to_email], msg.as_string())
+
+        logger.info(f"Successfully sent verification email via SMTP to {to_email}")
+        return True
+    except Exception as e:
+        logger.error(f"Failed to dispatch verification email via SMTP to {to_email}: {type(e).__name__}")
+        return False
+
 def send_otp_email(to_email: str, otp_code: str) -> bool:
     """
     Dispatches a 6-digit verification code to the recipient.
-    Uses Google SMTP when credentials are configured; otherwise records in TEST_MAILBOX.
+    Priority:
+      1. Resend HTTPS REST API (when RESEND_API_KEY is configured - required for Render Free outbound port 443).
+      2. SMTP (when SMTP credentials are configured - for local development/custom SMTP).
+      3. Mock TEST_MAILBOX (when neither is configured - for local dev & unit tests).
     """
     subject = f"Your EnvShare Verification Code: {otp_code}"
 
@@ -56,37 +131,22 @@ If you did not request this code, you can safely ignore this email.
 </body>
 </html>"""
 
-    # Record in test mailbox
+    # Record in test mailbox for automated tests and inspection
     TEST_MAILBOX.append({
         "to": to_email.strip().lower(),
         "otp": otp_code,
         "subject": subject
     })
 
-    # If SMTP is not configured, return success via test mailbox (dev / test mode)
-    if not settings.SMTP_HOST or not settings.SMTP_USERNAME or not settings.SMTP_PASSWORD:
-        logger.info(f"Mock SMTP: Recorded OTP for recipient {to_email} in test mailbox.")
-        return True
+    # 1. Primary: Resend HTTPS API (Outbound HTTPS port 443)
+    if settings.RESEND_API_KEY and settings.RESEND_API_KEY.strip():
+        return _send_via_resend(to_email, subject, text_body, html_body)
 
-    # Real SMTP delivery via Google SMTP / TLS
-    try:
-        msg = MIMEMultipart("alternative")
-        msg["Subject"] = subject
-        msg["From"] = settings.SMTP_FROM or settings.SMTP_USERNAME
-        msg["To"] = to_email
+    # 2. Secondary: SMTP delivery (Local dev / custom SMTP)
+    if settings.SMTP_HOST and settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
+        return _send_via_smtp(to_email, subject, text_body, html_body)
 
-        msg.attach(MIMEText(text_body, "plain", "utf-8"))
-        msg.attach(MIMEText(html_body, "html", "utf-8"))
+    # 3. Development / Test mock mailbox fallback
+    logger.info(f"Mock Mailbox: Recorded OTP for recipient {to_email} in test mailbox.")
+    return True
 
-        with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
-            if settings.SMTP_TLS:
-                server.starttls()
-            server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
-            server.sendmail(msg["From"], [to_email], msg.as_string())
-
-        logger.info(f"Successfully sent verification email to {to_email}")
-        return True
-    except Exception as e:
-        logger.error(f"Failed to dispatch verification email to {to_email}: {str(e)}")
-        # Don't crash; let caller decide error handling
-        return False

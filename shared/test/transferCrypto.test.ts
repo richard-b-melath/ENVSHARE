@@ -398,8 +398,9 @@ describe('Phase 2 Transfer Cryptography & Key Management', () => {
 
   it('should successfully decrypt transfer when server returns +00:00 timestamp format', () => {
     const transferId = crypto.randomUUID();
-    const expirySenderFormat = '2026-09-23T17:00:00.000Z';
-    const expiryServerFormat = '2026-09-23T17:00:00+00:00';
+    const futureDate = new Date(Date.now() + 3600_000);
+    const expirySenderFormat = futureDate.toISOString();
+    const expiryServerFormat = futureDate.toISOString().replace('Z', '+00:00');
 
     const payload: TransferDecryptedPayload = {
       transferId,

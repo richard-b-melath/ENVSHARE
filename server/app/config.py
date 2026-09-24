@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     OTP_MAX_ATTEMPTS: int = 5
     OTP_RATE_LIMIT_SECONDS: int = 60
 
+    # Resend HTTPS Email API Configuration (Recommended for Render / Production)
+    RESEND_API_KEY: Optional[str] = os.getenv("RESEND_API_KEY", None)
+    RESEND_FROM_EMAIL: Optional[str] = os.getenv("RESEND_FROM_EMAIL", "EnvShare <onboarding@resend.dev>")
+
     # Google SMTP Configuration
     SMTP_HOST: Optional[str] = os.getenv("SMTP_HOST", None)
     SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))

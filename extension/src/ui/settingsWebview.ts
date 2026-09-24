@@ -137,6 +137,7 @@ export class SettingsWebview {
 
   private async render(): Promise<void> {
     const user = this.authService.getCurrentUser();
+    const identity = this.identityService.getIdentity();
     const config = vscode.workspace.getConfiguration('envshare');
     const relayUrl = config.get<string>('backendUrl') || config.get<string>('relayServerUrl') || config.get<string>('serverUrl') || 'http://127.0.0.1:8000';
     const isRelayHealthy = await this.authService.getRelayClient().healthCheck();
