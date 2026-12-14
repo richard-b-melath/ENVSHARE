@@ -368,6 +368,39 @@ describe('Phase 2 Transfer Cryptography & Key Management', () => {
     );
   });
 
+  it('should support scrypt passphrase encryption and reject weak passphrases', () => {
+    const transferId = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + 3600_000).toISOString();
+    const passphrase = 'correct-horse-battery-staple';
+    const payload: TransferDecryptedPayload = {
+      transferId,
+      senderId: 'alice@company.com',
+      recipientId: 'bob@company.com',
+      createdAt: new Date().toISOString(),
+      expiresAt,
+      nonce: crypto.randomBytes(16).toString('hex'),
+      variables: [{ key: 'DATABASE_PASSWORD', value: 'SuperSecretDbPass123!' }]
+    };
+
+    assert.throws(
+      () => encryptTransferPayload(payload, { mode: 'scrypt-passphrase', passphrase: 'too-short' }),
+      /at least 12 characters/
+    );
+
+    const encrypted = encryptTransferPayload(payload, {
+      mode: 'scrypt-passphrase',
+      passphrase
+    });
+    assert.strictEqual(encrypted.keyDerivationMode, 'scrypt-passphrase');
+
+    const decrypted = decryptTransferPayload(
+      encrypted,
+      { transferId, senderId: 'alice@company.com', recipientId: 'bob@company.com', expiresAt },
+      { passphrase }
+    );
+    assert.strictEqual(decrypted.variables?.[0].value, 'SuperSecretDbPass123!');
+  });
+
   it('should generate identical AAD bytes for equivalent ISO timestamp representations', () => {
     const transferId = '550e8400-e29b-41d4-a716-446655440000';
     const senderId = 'usr_alice';

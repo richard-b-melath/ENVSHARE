@@ -81,4 +81,7 @@ export interface VaultEncryptedEntry {
 
   /** Salt used for key derivation (PBKDF2/scrypt) */
   salt: string;
+
+  /** Explicit migration marker for AES-GCM Additional Authenticated Data */
+  aadVersion?: 1;
 }

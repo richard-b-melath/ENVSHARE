@@ -12,7 +12,7 @@ from ..schemas import (
     RejectTransferRequestSchema,
     RevokeTransferRequestSchema
 )
-from ..security.auth import get_optional_current_user
+from ..security.auth import get_current_user, get_optional_current_user
 
 router = APIRouter(prefix="/transfers", tags=["Transfers"])
 
@@ -110,7 +110,11 @@ def create_transfer(
     return format_transfer_response(record)
 
 @router.get("/{transfer_id}", response_model=TransferResponseSchema)
-def get_transfer(transfer_id: str, db: Session = Depends(get_db)):
+def get_transfer(
+    transfer_id: str,
+    current_user: UserRecord = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     record = db.query(TransferRecord).filter(TransferRecord.id == transfer_id).first()
     if not record:
         raise HTTPException(status_code=404, detail=f"Transfer '{transfer_id}' not found.")
@@ -121,13 +125,43 @@ def get_transfer(transfer_id: str, db: Session = Depends(get_db)):
         db.commit()
         db.refresh(record)
 
+    if not (
+        is_user_match(record.sender_id, current_user)
+        or is_user_match(record.recipient_id, current_user)
+    ):
+        raise HTTPException(status_code=403, detail="Unauthorized: You cannot access this transfer.")
+
+    if record.status == "consumed":
+        raise HTTPException(status_code=410, detail="One-time transfer has already been consumed.")
+
+    if record.status == "expired":
+        raise HTTPException(status_code=410, detail="Transfer has expired.")
+
+    if record.is_one_time and record.status == "pending":
+        now = datetime.now(timezone.utc)
+        from sqlalchemy import update
+        consumed = db.execute(
+            update(TransferRecord)
+            .where(
+                TransferRecord.id == transfer_id,
+                TransferRecord.status == "pending",
+                TransferRecord.is_one_time == True
+            )
+            .values(status="consumed", resolved_at=now)
+        )
+        if consumed.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=410, detail="One-time transfer has already been consumed.")
+        db.commit()
+        db.refresh(record)
+
     return format_transfer_response(record)
 
 @router.post("/{transfer_id}/accept", response_model=TransferResponseSchema)
 def accept_transfer(
     transfer_id: str,
     req: AcceptTransferRequestSchema,
-    current_user: Optional[UserRecord] = Depends(get_optional_current_user),
+    current_user: UserRecord = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     record = db.query(TransferRecord).filter(TransferRecord.id == transfer_id).first()
@@ -140,23 +174,19 @@ def accept_transfer(
         db.commit()
         raise HTTPException(status_code=410, detail="Transfer has expired and cannot be accepted.")
 
-    if record.status != "pending":
+    if record.status not in ("pending", "consumed"):
         raise HTTPException(
             status_code=400,
             detail=f"Transfer cannot be accepted because current status is '{record.status}'."
         )
+    if record.status == "consumed" and not record.is_one_time:
+        raise HTTPException(status_code=400, detail="Transfer cannot be accepted.")
 
     # Validate recipient authorization
-    if current_user:
-        if not is_user_match(record.recipient_id, current_user):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Unauthorized: You are not the intended recipient of this transfer."
-            )
-    elif req.recipient_id and record.recipient_id != req.recipient_id:
+    if not is_user_match(record.recipient_id, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Unauthorized: Recipient identifier does not match transfer target."
+            detail="Unauthorized: You are not the intended recipient of this transfer."
         )
 
     now = datetime.now(timezone.utc)
@@ -171,7 +201,7 @@ def accept_transfer(
 def reject_transfer(
     transfer_id: str,
     req: RejectTransferRequestSchema,
-    current_user: Optional[UserRecord] = Depends(get_optional_current_user),
+    current_user: UserRecord = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     record = db.query(TransferRecord).filter(TransferRecord.id == transfer_id).first()
@@ -185,16 +215,10 @@ def reject_transfer(
         )
 
     # Validate recipient authorization
-    if current_user:
-        if not is_user_match(record.recipient_id, current_user):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Unauthorized: You are not the intended recipient of this transfer."
-            )
-    elif req.recipient_id and record.recipient_id != req.recipient_id:
+    if not is_user_match(record.recipient_id, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Unauthorized: Recipient identifier does not match transfer target."
+            detail="Unauthorized: You are not the intended recipient of this transfer."
         )
 
     now = datetime.now(timezone.utc)
@@ -210,7 +234,7 @@ def reject_transfer(
 def revoke_transfer(
     transfer_id: str,
     req: RevokeTransferRequestSchema,
-    current_user: Optional[UserRecord] = Depends(get_optional_current_user),
+    current_user: UserRecord = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     record = db.query(TransferRecord).filter(TransferRecord.id == transfer_id).first()
@@ -224,13 +248,7 @@ def revoke_transfer(
         )
 
     # Validate sender authorization
-    if current_user:
-        if not is_user_match(record.sender_id, current_user):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Unauthorized: Only the sender can revoke this transfer."
-            )
-    elif req.sender_id and record.sender_id != req.sender_id:
+    if not is_user_match(record.sender_id, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Unauthorized: Only the sender can revoke this transfer."
@@ -247,23 +265,21 @@ def revoke_transfer(
 @router.get("/inbound/{recipient_id}", response_model=List[TransferResponseSchema])
 def list_inbound_transfers(
     recipient_id: str,
-    current_user: Optional[UserRecord] = Depends(get_optional_current_user),
+    current_user: UserRecord = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    if current_user and not is_user_match(recipient_id, current_user):
+    if not is_user_match(recipient_id, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Unauthorized: Cannot view inbound transfers for another user."
         )
 
     # Support querying by user_id or email
-    filter_conditions = [TransferRecord.recipient_id == recipient_id]
-    if current_user:
-        filter_conditions.extend([
-            TransferRecord.recipient_id == current_user.user_id,
-            TransferRecord.recipient_id == current_user.email,
-            TransferRecord.recipient_id == current_user.normalized_email
-        ])
+    filter_conditions = [
+        TransferRecord.recipient_id == current_user.user_id,
+        TransferRecord.recipient_id == current_user.email,
+        TransferRecord.recipient_id == current_user.normalized_email
+    ]
 
     from sqlalchemy import or_
     records = (
@@ -287,22 +303,20 @@ def list_inbound_transfers(
 @router.get("/outbound/{sender_id}", response_model=List[TransferResponseSchema])
 def list_outbound_transfers(
     sender_id: str,
-    current_user: Optional[UserRecord] = Depends(get_optional_current_user),
+    current_user: UserRecord = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    if current_user and not is_user_match(sender_id, current_user):
+    if not is_user_match(sender_id, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Unauthorized: Cannot view outbound transfers for another user."
         )
 
-    filter_conditions = [TransferRecord.sender_id == sender_id]
-    if current_user:
-        filter_conditions.extend([
-            TransferRecord.sender_id == current_user.user_id,
-            TransferRecord.sender_id == current_user.email,
-            TransferRecord.sender_id == current_user.normalized_email
-        ])
+    filter_conditions = [
+        TransferRecord.sender_id == current_user.user_id,
+        TransferRecord.sender_id == current_user.email,
+        TransferRecord.sender_id == current_user.normalized_email
+    ]
 
     from sqlalchemy import or_
     records = (

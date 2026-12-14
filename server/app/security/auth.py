@@ -1,6 +1,7 @@
 import hmac
 import hashlib
 import secrets
+import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
 import jwt
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
-from ..models import UserRecord
+from ..models import UserRecord, RevokedTokenRecord
 
 security_bearer = HTTPBearer(auto_error=False)
 
@@ -44,6 +45,7 @@ def create_access_token(user_id: str, email: str, expires_delta: Optional[timede
         expire = now + timedelta(minutes=settings.JWT_EXPIRY_MINUTES)
 
     payload: Dict[str, Any] = {
+        "jti": str(uuid.uuid4()),
         "sub": user_id,
         "email": normalize_email(email),
         "iat": int(now.timestamp()),
@@ -63,6 +65,8 @@ def decode_access_token(token: str) -> Dict[str, Any]:
             algorithms=[settings.JWT_ALGORITHM],
             issuer="envshare-relay"
         )
+        if not payload.get("jti"):
+            raise jwt.InvalidTokenError("Session token is missing revocation identifier.")
         return payload
     except jwt.ExpiredSignatureError:
         raise HTTPException(
@@ -91,6 +95,7 @@ def get_current_user(
 
     payload = decode_access_token(auth.credentials)
     user_id = payload.get("sub")
+    jti = payload.get("jti")
     if not user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -103,6 +108,14 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account not found.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    revoked = db.query(RevokedTokenRecord).filter(RevokedTokenRecord.jti == jti).first()
+    if revoked:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been revoked.",
             headers={"WWW-Authenticate": "Bearer"}
         )
 

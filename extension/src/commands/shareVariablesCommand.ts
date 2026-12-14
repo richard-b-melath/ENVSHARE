@@ -1,5 +1,9 @@
 import * as vscode from 'vscode';
-import { TransferVariable } from '@envshare/shared';
+import {
+  TransferVariable,
+  RecipientTrustStore,
+  computePublicKeyFingerprint
+} from '@envshare/shared';
 import { ExtensionTransferService } from '../services/transferService.js';
 import { ExtensionVaultService } from '../services/vaultService.js';
 import { EnvDiscoveryService } from '../services/envDiscoveryService.js';
@@ -9,7 +13,8 @@ export function registerShareVariablesCommand(
   transferService: ExtensionTransferService,
   vaultService: ExtensionVaultService,
   discoveryService: EnvDiscoveryService,
-  authService?: AuthService
+  authService?: AuthService,
+  context?: vscode.ExtensionContext
 ): vscode.Disposable {
   return vscode.commands.registerCommand('envshare.shareVariables', async () => {
     // Check authentication
@@ -132,6 +137,8 @@ export function registerShareVariablesCommand(
 
     // Try finding user on relay to confirm encryption key exists
     let passphrase: string | undefined;
+    let recipientKeyPem: string | undefined;
+    let recipientFingerprint: string | undefined;
     try {
       const relayClient = transferService.getRelayClient();
       let keyFound = false;
@@ -139,6 +146,10 @@ export function registerShareVariablesCommand(
       const pubKey = await relayClient.getPublicKey(recipient);
       if (pubKey?.publicKeyPem) {
         keyFound = true;
+        recipientKeyPem = pubKey.publicKeyPem;
+        recipientFingerprint =
+          pubKey.fingerprint || computePublicKeyFingerprint(pubKey.publicKeyPem);
+        recipient = pubKey.userId || recipient;
       } else {
         const searchResults = await relayClient.searchUsers(recipient);
         const match = searchResults.find(
@@ -147,6 +158,10 @@ export function registerShareVariablesCommand(
         if (match?.encryptionPublicKey) {
           keyFound = true;
           recipient = match.userId; // Use canonical user ID
+          recipientKeyPem = match.encryptionPublicKey;
+          recipientFingerprint =
+            match.encryptionKeyFingerprint ||
+            computePublicKeyFingerprint(match.encryptionPublicKey);
         }
       }
 
@@ -163,17 +178,53 @@ export function registerShareVariablesCommand(
         passphrase = await vscode.window.showInputBox({
           prompt: 'Enter a secure passphrase for encrypting this transfer:',
           password: true,
-          validateInput: (v: string) => (v && v.length >= 6 ? null : 'Passphrase must be at least 6 characters')
+          validateInput: (v: string) => (v && v.length >= 12 ? null : 'Passphrase must be at least 12 characters')
         });
         if (!passphrase) {
           return;
+        }
+      } else if (recipientKeyPem && recipientFingerprint && context) {
+        const trustStore = new RecipientTrustStore({
+          get: async key => context.secrets.get(key),
+          store: async (key, value) => {
+            await context.secrets.store(key, value);
+          },
+          delete: async key => {
+            await context.secrets.delete(key);
+          }
+        });
+
+        const trustResult = await trustStore.inspect(recipient, recipientFingerprint);
+        if (trustResult.status === 'first-use') {
+          const confirmed = await vscode.window.showWarningMessage(
+            `First-time recipient key for "${recipient}".\nFingerprint: ${recipientFingerprint}\nVerify this fingerprint through a trusted channel before encrypting.`,
+            { modal: true },
+            'Trust and Continue',
+            'Cancel'
+          );
+          if (confirmed !== 'Trust and Continue') {
+            return;
+          }
+          await trustStore.trust(recipient, recipientFingerprint);
+        } else if (trustResult.status === 'changed') {
+          const confirmed = await vscode.window.showWarningMessage(
+            `Recipient key changed for "${recipient}".\nPrevious fingerprint: ${trustResult.previousFingerprint}\nNew fingerprint: ${trustResult.fingerprint}\nDo not continue unless you verified the new key through a trusted channel.`,
+            { modal: true },
+            'Accept New Key',
+            'Cancel'
+          );
+          if (confirmed !== 'Accept New Key') {
+            return;
+          }
+          await trustStore.trust(recipient, recipientFingerprint);
         }
       }
     } catch {
       // Offline fallback to passphrase
       passphrase = await vscode.window.showInputBox({
         prompt: 'Enter a secure passphrase for encrypting this transfer:',
-        password: true
+        password: true,
+        validateInput: (v: string) => (v && v.length >= 12 ? null : 'Passphrase must be at least 12 characters')
       });
       if (!passphrase) {
         return;
@@ -201,7 +252,7 @@ export function registerShareVariablesCommand(
     // 6. One-time consumption flag
     const oneTimeChoice = await vscode.window.showQuickPick(
       [
-        { label: '$(lock) One-Time Consumable (Recommended)', isOneTime: true, description: 'Transfer is destroyed upon recipient acceptance' },
+        { label: '$(lock) One-Time Consumable (Recommended)', isOneTime: true, description: 'Ciphertext cannot be replayed after first recipient retrieval' },
         { label: '$(sync) Multi-Use Transfer', isOneTime: false, description: 'Can be downloaded until expiration' }
       ],
       { title: 'Step 4 of 4: One-Time Consumption Policy' }
@@ -224,7 +275,8 @@ export function registerShareVariablesCommand(
             projectName: vscode.workspace.name,
             durationSeconds: expiryChoice.seconds,
             isOneTime,
-            passphrase
+            passphrase,
+            recipientPublicKeyPem: recipientKeyPem
           });
         }
       );

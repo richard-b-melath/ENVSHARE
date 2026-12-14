@@ -9,6 +9,8 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.database import Base, get_db
 from app.security.smtp import get_latest_otp, clear_test_mailbox
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 TEST_DATABASE_URL = "sqlite:///:memory:"
 test_engine = create_engine(
@@ -66,9 +68,16 @@ def signup_and_login(client, email: str, name: str, public_key_pem: str, fingerp
 
     return token, user
 
+def generate_public_key():
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    return private_key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("utf-8")
+
 def test_full_authenticated_e2e_transfer_flow(client):
-    alice_pub = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAlicePublicKeyData1234567890=\n-----END PUBLIC KEY-----"
-    bob_pub = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBobPublicKeyData0987654321=\n-----END PUBLIC KEY-----"
+    alice_pub = generate_public_key()
+    bob_pub = generate_public_key()
 
     # Step 1: Alice signs up / logs in and registers ECDH public key
     alice_token, alice_user = signup_and_login(
@@ -109,7 +118,7 @@ def test_full_authenticated_e2e_transfer_flow(client):
         json={
             "id": transfer_id,
             "recipient_id": found_bob["user_id"],
-            "ciphertext": "0123456789abcdefE2EECIPHERTEXT",
+            "ciphertext": "0123456789abcdef",
             "iv": "fedcba9876543210",
             "auth_tag": "aabbccddeeff0011",
             "salt": "1122334455667788",

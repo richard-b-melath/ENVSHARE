@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.database import Base, get_db
 from app.security.redaction import redact_string, RedactingFilter
+from app.security.smtp import get_latest_otp
 
 TEST_DATABASE_URL = "sqlite:///:memory:"
 test_engine = create_engine(
@@ -48,33 +49,47 @@ def test_reject_creation_with_past_expiration(client):
         "id": str(uuid.uuid4()),
         "sender_id": "alice@company.com",
         "recipient_id": "bob@company.com",
-        "ciphertext": "cipher",
-        "iv": "iv",
-        "auth_tag": "tag",
-        "salt": "salt",
+        "ciphertext": "aa",
+        "iv": "aa",
+        "auth_tag": "aa",
+        "salt": "aa",
         "expires_at": past_expiry
     })
     assert res.status_code == 422  # Pydantic validation error
 
 def test_database_contains_zero_plaintext_secrets(client, db_session):
     secret_value = "SUPER_SECRET_PAYLOAD_DO_NOT_STORE_PLAINTEXT_12345"
-    fake_ciphertext = "8f3b2a9e1c0d4e5f6a7b8c9d0e1f2a3b4c5d6e7f"
+    fake_ciphertext = "8f3b2a9e1c0d4e5f6a7b8c9d0e1f2a3b4c5d6e70"
 
     tx_id = str(uuid.uuid4())
     expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
 
-    client.post("/transfers", json={
+    otp_request = client.post("/auth/request-otp", json={"email": "alice-zero-secret@example.com"})
+    assert otp_request.status_code == 200
+    otp = get_latest_otp("alice-zero-secret@example.com")
+    assert otp is not None
+    verify = client.post("/auth/verify-otp", json={
+        "email": "alice-zero-secret@example.com",
+        "otp": otp,
+        "name": "Alice",
+    })
+    assert verify.status_code == 200
+    alice = verify.json()["user"]
+    headers = {"Authorization": f"Bearer {verify.json()['access_token']}"}
+
+    create = client.post("/transfers", headers=headers, json={
         "id": tx_id,
-        "sender_id": "alice@company.com",
+        "sender_id": alice["user_id"],
         "recipient_id": "bob@company.com",
         "ciphertext": fake_ciphertext,
-        "iv": "ivhex",
-        "auth_tag": "taghex",
-        "salt": "salthex",
+        "iv": "aa",
+        "auth_tag": "bb",
+        "salt": "cc",
         "variable_names": ["DATABASE_PASSWORD"],
         "is_one_time": True,
         "expires_at": expiry
     })
+    assert create.status_code == 201
 
     # Query all raw database rows across all tables
     transfers_rows = db_session.execute(text("SELECT * FROM transfers")).fetchall()

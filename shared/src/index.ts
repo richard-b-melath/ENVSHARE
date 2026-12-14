@@ -12,3 +12,4 @@ export * from './vault/localEncryptedVault.js';
 export * from './vault/isolatedVaultManager.js';
 export * from './crypto/index.js';
 export * from './client/index.js';
+export * from './security/recipientTrust.js';

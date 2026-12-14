@@ -29,6 +29,7 @@ class EmailOtpRecord(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     expires_at = Column(DateTime, nullable=False, index=True)
     attempts_count = Column(Integer, default=0, nullable=False)
+    locked_until = Column(DateTime, nullable=True)
     is_consumed = Column(Boolean, default=False, nullable=False)
 
     def is_expired(self) -> bool:
@@ -104,6 +105,15 @@ class PublicKeyRecord(Base):
     fingerprint = Column(String(128), nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class RevokedTokenRecord(Base):
+    __tablename__ = "revoked_tokens"
+
+    jti = Column(String(64), primary_key=True, index=True)
+    user_id = Column(String(64), nullable=False, index=True)
+    revoked_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
 
 
 class AuditLogRecord(Base):

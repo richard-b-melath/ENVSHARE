@@ -24,12 +24,15 @@ export interface LocalEncryptedVaultOptions {
     load(): Promise<string | null>;
     save(data: string): Promise<void>;
   };
+  /** Stable authenticated identity used to bind vault entries */
+  accountIdentity?: string;
 }
 
 export class LocalEncryptedVault implements SecretVault {
   private readonly entries = new Map<string, VaultEncryptedEntry>();
   private readonly masterKeySeed: string;
   private readonly storageAdapter?: LocalEncryptedVaultOptions['storageAdapter'];
+  private readonly accountIdentity?: string;
 
   // Cryptographic constants
   private static readonly ALGORITHM = 'aes-256-gcm';
@@ -41,6 +44,7 @@ export class LocalEncryptedVault implements SecretVault {
   constructor(options: LocalEncryptedVaultOptions = {}) {
     this.masterKeySeed = options.masterKeySeed || 'envshare-local-master-dev-seed-phase1';
     this.storageAdapter = options.storageAdapter;
+    this.accountIdentity = options.accountIdentity;
   }
 
   /**
@@ -88,7 +92,7 @@ export class LocalEncryptedVault implements SecretVault {
     const now = new Date().toISOString();
 
     // Encrypt the value
-    const encrypted = this.encrypt(value);
+    const encrypted = this.encrypt(value, key, version);
 
     // Compute non-reversible SHA-256 digest of plaintext for metadata integrity verification
     const fingerprint = crypto.createHash('sha256').update(value).digest('hex').slice(0, 16);
@@ -112,7 +116,8 @@ export class LocalEncryptedVault implements SecretVault {
       ciphertext: encrypted.ciphertext,
       iv: encrypted.iv,
       authTag: encrypted.authTag,
-      salt: encrypted.salt
+      salt: encrypted.salt,
+      aadVersion: 1
     };
 
     this.entries.set(key, entry);
@@ -171,12 +176,33 @@ export class LocalEncryptedVault implements SecretVault {
     );
   }
 
-  private encrypt(plaintext: string): { ciphertext: string; iv: string; authTag: string; salt: string } {
+  private computeAAD(key: string, version: number): Buffer | null {
+    if (!this.accountIdentity) {
+      return null;
+    }
+    const accountHash = crypto.createHash('sha256').update(this.accountIdentity, 'utf8').digest('hex');
+    return Buffer.from(JSON.stringify({
+      aadVersion: 1,
+      account: accountHash,
+      key,
+      version
+    }), 'utf8');
+  }
+
+  private encrypt(
+    plaintext: string,
+    key: string,
+    version: number
+  ): { ciphertext: string; iv: string; authTag: string; salt: string } {
     const salt = crypto.randomBytes(LocalEncryptedVault.SALT_LENGTH);
     const iv = crypto.randomBytes(LocalEncryptedVault.IV_LENGTH);
-    const key = this.deriveKey(salt);
+    const derivedKey = this.deriveKey(salt);
 
-    const cipher = crypto.createCipheriv(LocalEncryptedVault.ALGORITHM, key, iv);
+    const cipher = crypto.createCipheriv(LocalEncryptedVault.ALGORITHM, derivedKey, iv);
+    const aad = this.computeAAD(key, version);
+    if (aad) {
+      cipher.setAAD(aad);
+    }
     let ciphertext = cipher.update(plaintext, 'utf8', 'hex');
     ciphertext += cipher.final('hex');
     const authTag = cipher.getAuthTag().toString('hex');
@@ -197,6 +223,12 @@ export class LocalEncryptedVault implements SecretVault {
 
     const decipher = crypto.createDecipheriv(LocalEncryptedVault.ALGORITHM, key, iv);
     decipher.setAuthTag(authTag);
+    if (entry.aadVersion === 1) {
+      const aad = this.computeAAD(entry.metadata.key, entry.metadata.version);
+      if (aad) {
+        decipher.setAAD(aad);
+      }
+    }
 
     let plaintext = decipher.update(entry.ciphertext, 'hex', 'utf8');
     plaintext += decipher.final('utf8');

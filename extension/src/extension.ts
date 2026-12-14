@@ -113,7 +113,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     registerSelectVariablesCommand(context, discoveryService, vaultService, auditService),
     registerViewVaultCommand(vaultService, auditService),
     ...registerVaultEyeAndDetailsCommands(vaultService, vaultTreeProvider, auditService),
-    registerShareVariablesCommand(transferService, vaultService, discoveryService, authService),
+    registerShareVariablesCommand(transferService, vaultService, discoveryService, authService, context),
     registerReceiveTransferCommand(transferService),
     registerMyTransfersCommand(transferService),
     registerRevokeTransferCommand(transferService),

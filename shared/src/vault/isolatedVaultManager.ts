@@ -89,6 +89,7 @@ export class IsolatedVaultManager implements SecretVault {
 
     const vault = new LocalEncryptedVault({
       masterKeySeed: masterSeed,
+      accountIdentity: cleanUserId,
       storageAdapter: adapter
     });
 

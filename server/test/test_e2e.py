@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.main import app
 from app.database import Base, get_db
+from app.security.smtp import get_latest_otp, clear_test_mailbox
 
 TEST_DATABASE_URL = "sqlite:///:memory:"
 test_engine = create_engine(
@@ -56,19 +57,35 @@ def generate_ecdh_keypair():
     ).decode("utf-8")
     return private_key, pub_pem
 
+def authenticate_user(client, email: str, name: str):
+    request = client.post("/auth/request-otp", json={"email": email})
+    assert request.status_code == 200
+    otp = get_latest_otp(email)
+    assert otp is not None
+    verify = client.post("/auth/verify-otp", json={
+        "email": email,
+        "otp": otp,
+        "name": name
+    })
+    assert verify.status_code == 200
+    token = verify.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}, verify.json()["user"]
+
 def test_full_alice_to_server_to_bob_e2e(client):
     # 1. Alice & Bob setup their identity keypairs
     alice_priv, alice_pub_pem = generate_ecdh_keypair()
     bob_priv, bob_pub_pem = generate_ecdh_keypair()
+    alice_headers, alice = authenticate_user(client, "alice@company.com", "Alice")
+    bob_headers, bob = authenticate_user(client, "bob@company.com", "Bob")
 
     # 2. Register public keys on the relay server
-    client.post("/keys/register", json={
-        "user_id": "alice@company.com",
+    client.post("/keys/register", headers=alice_headers, json={
+        "user_id": alice["user_id"],
         "public_key_pem": alice_pub_pem,
         "fingerprint": "SHA256:alicefingerprint"
     })
-    client.post("/keys/register", json={
-        "user_id": "bob@company.com",
+    client.post("/keys/register", headers=bob_headers, json={
+        "user_id": bob["user_id"],
         "public_key_pem": bob_pub_pem,
         "fingerprint": "SHA256:bobfingerprint"
     })
@@ -90,8 +107,8 @@ def test_full_alice_to_server_to_bob_e2e(client):
 
     inner_payload = {
         "transferId": transfer_id,
-        "senderId": "alice@company.com",
-        "recipientId": "bob@company.com",
+        "senderId": alice["user_id"],
+        "recipientId": bob["user_id"],
         "projectName": "billing-app",
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "expiresAt": expiry,
@@ -124,8 +141,8 @@ def test_full_alice_to_server_to_bob_e2e(client):
     # Construct AAD
     aad = json.dumps({
         "t": transfer_id,
-        "s": "alice@company.com",
-        "r": "bob@company.com",
+        "s": alice["user_id"],
+        "r": bob["user_id"],
         "exp": expiry
     }).encode("utf-8")
 
@@ -137,10 +154,10 @@ def test_full_alice_to_server_to_bob_e2e(client):
     auth_tag_bytes = ciphertext_with_tag[-16:]
 
     # 5. Alice sends encrypted package to the FastAPI Relay
-    create_tx_res = client.post("/transfers", json={
+    create_tx_res = client.post("/transfers", headers=alice_headers, json={
         "id": transfer_id,
-        "sender_id": "alice@company.com",
-        "recipient_id": "bob@company.com",
+        "sender_id": alice["user_id"],
+        "recipient_id": bob["user_id"],
         "ciphertext": ciphertext_bytes.hex(),
         "iv": iv.hex(),
         "auth_tag": auth_tag_bytes.hex(),
@@ -161,11 +178,11 @@ def test_full_alice_to_server_to_bob_e2e(client):
     assert "STRIPE_SECRET_KEY" in server_json_str
 
     # 7. Bob checks inbound transfers and fetches the transfer
-    inbound_res = client.get("/transfers/inbound/bob@company.com")
+    inbound_res = client.get(f"/transfers/inbound/{bob['user_id']}", headers=bob_headers)
     assert inbound_res.status_code == 200
     assert len(inbound_res.json()) == 1
 
-    tx_data = client.get(f"/transfers/{transfer_id}").json()
+    tx_data = client.get(f"/transfers/{transfer_id}", headers=bob_headers).json()
 
     # 8. Bob decrypts locally
     sender_ephemeral_pub = serialization.load_pem_public_key(
@@ -198,6 +215,10 @@ def test_full_alice_to_server_to_bob_e2e(client):
     assert bob_decrypted_payload["variables"][0]["comment"] == "Live payment key"
 
     # 9. Bob accepts the transfer
-    accept_res = client.post(f"/transfers/{transfer_id}/accept", json={"recipient_id": "bob@company.com"})
+    accept_res = client.post(
+        f"/transfers/{transfer_id}/accept",
+        headers=bob_headers,
+        json={"recipient_id": bob["user_id"]}
+    )
     assert accept_res.status_code == 200
     assert accept_res.json()["status"] == "accepted"

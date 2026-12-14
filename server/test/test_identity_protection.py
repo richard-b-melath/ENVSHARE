@@ -9,6 +9,8 @@ from app.main import app
 from app.database import Base, get_db
 from app.models import EmailOtpRecord
 from app.security.smtp import get_latest_otp, clear_test_mailbox
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 TEST_DATABASE_URL = "sqlite:///:memory:"
 test_engine = create_engine(
@@ -53,6 +55,13 @@ def authenticate_user(client, email: str, name: str):
     data = res.json()
     return data["access_token"], data["user"]
 
+def generate_public_key():
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    return private_key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("utf-8")
+
 def test_encryption_key_requires_auth(client):
     # Attempting to register key without JWT
     res = client.put("/users/me/encryption-key", json={
@@ -66,7 +75,7 @@ def test_user_can_only_register_own_encryption_key(client):
     bob_token, bob_user = authenticate_user(client, "bob@company.com", "Bob")
 
     # Alice registers her public key
-    alice_key = "-----BEGIN PUBLIC KEY-----\nALICEKEY\n-----END PUBLIC KEY-----"
+    alice_key = generate_public_key()
     res = client.put(
         "/users/me/encryption-key",
         headers={"Authorization": f"Bearer {alice_token}"},
@@ -77,7 +86,7 @@ def test_user_can_only_register_own_encryption_key(client):
     assert res.json()["user_id"] == alice_user["user_id"]
 
     # Bob registers his own public key
-    bob_key = "-----BEGIN PUBLIC KEY-----\nBOBKEY\n-----END PUBLIC KEY-----"
+    bob_key = generate_public_key()
     res_bob = client.put(
         "/users/me/encryption-key",
         headers={"Authorization": f"Bearer {bob_token}"},
@@ -93,7 +102,7 @@ def test_user_can_only_register_own_encryption_key(client):
 
 def test_public_key_lookup_by_user_id_and_email(client):
     alice_token, alice_user = authenticate_user(client, "alice@company.com", "Alice")
-    alice_key = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAliceKey\n-----END PUBLIC KEY-----"
+    alice_key = generate_public_key()
 
     # Register key for Alice
     reg_res = client.put(
@@ -107,7 +116,7 @@ def test_public_key_lookup_by_user_id_and_email(client):
     res_by_id = client.get(f"/keys/{alice_user['user_id']}")
     assert res_by_id.status_code == 200
     assert res_by_id.json()["public_key_pem"] == alice_key
-    assert res_by_id.json()["fingerprint"] == "SHA256:alicefp"
+    assert res_by_id.json()["fingerprint"].startswith("SHA256:")
 
     # 2. Lookup by Email via /keys/{email}
     res_by_email = client.get("/keys/alice@company.com")
@@ -126,7 +135,7 @@ def test_public_key_lookup_by_user_id_and_email(client):
 def test_relogin_preserves_registered_encryption_identity(client, db_session):
     # Initial login & registration
     tok1, user1 = authenticate_user(client, "dev@company.com", "Developer")
-    dev_key = "-----BEGIN PUBLIC KEY-----\nDEVKEY12345\n-----END PUBLIC KEY-----"
+    dev_key = generate_public_key()
     client.put(
         "/users/me/encryption-key",
         headers={"Authorization": f"Bearer {tok1}"},
@@ -180,11 +189,11 @@ def test_sender_impersonation_prevented(client):
             "id": "impersonation-tx-1",
             "sender_id": bob_user["user_id"],
             "recipient_id": "charlie@company.com",
-            "ciphertext": "cipher",
-            "iv": "iv",
-            "auth_tag": "tag",
-            "salt": "salt",
-            "expires_at": "2099-01-01T00:00:00Z"
+            "ciphertext": "aa",
+            "iv": "aa",
+            "auth_tag": "aa",
+            "salt": "aa",
+            "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         }
     )
     assert res.status_code == 403
@@ -202,11 +211,11 @@ def test_recipient_authorization_enforced_on_accept_and_reject(client):
         json={
             "id": "protected-tx-1",
             "recipient_id": bob_user["user_id"],
-            "ciphertext": "cipher",
-            "iv": "iv",
-            "auth_tag": "tag",
-            "salt": "salt",
-            "expires_at": "2099-01-01T00:00:00Z"
+            "ciphertext": "aa",
+            "iv": "aa",
+            "auth_tag": "aa",
+            "salt": "aa",
+            "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         }
     )
     assert create_res.status_code == 201

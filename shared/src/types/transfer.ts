@@ -8,7 +8,10 @@
 
 export type TransferStatus = 'pending' | 'accepted' | 'rejected' | 'revoked' | 'expired';
 
-export type KeyDerivationMode = 'ecdh-hkdf-p256' | 'pbkdf2-passphrase';
+export type KeyDerivationMode =
+  | 'ecdh-hkdf-p256'
+  | 'pbkdf2-passphrase'
+  | 'scrypt-passphrase';
 
 /**
  * Encrypted payload containing ciphertext and cryptographic headers.

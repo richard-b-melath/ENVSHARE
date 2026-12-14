@@ -11,7 +11,7 @@
 4. **Zero-Knowledge Architecture**: The central relay server never sees or stores plaintext secret values or private encryption keys. Master secret stores remain local and encrypted.
 5. **AI Safety & Human-in-the-Loop**: AI coding agents must never silently read or inject environment variables. Every AI secret request requires explicit developer authorization before being written to `.env`.
 6. **Authenticated Developer Identities**: All sharing interactions require verified developer email accounts authenticated via email OTP and JWT session tokens, preventing identity spoofing and unauthorized key registration.
-7. **No Homemade Cryptography**: All cryptographic primitives rely on standard, well-audited algorithms (ECDH P-256, HKDF-SHA256, AES-256-GCM, PBKDF2-SHA512, HMAC-SHA256).
+7. **No Homemade Cryptography**: All cryptographic primitives rely on standard, well-audited algorithms (ECDH P-256, HKDF-SHA256, AES-256-GCM, PBKDF2-SHA512, scrypt).
 
 ---
 
@@ -79,11 +79,11 @@ flowchart TB
 ## 3. Cryptographic Protocol & Identity Architecture (Phase 2 & 2.1)
 
 ### 3.1 Primitives & Standards
-* **Authentication & OTP**: 6-digit cryptographically secure random codes, hashed with HMAC-SHA256 (bound to normalized email and secret key). Rate-limited with 60s resend cooldown and 5-attempt lockout.
+* **Authentication & OTP**: 6-digit cryptographically secure random codes are stored only as server-side SHA-256 hashes bound to the normalized email and JWT signing secret. Resend cooldown, IP/account limiting, and persistent failed-attempt lockout are enforced.
 * **Session Authorization**: HS256 signed JSON Web Tokens (JWT) with standard expiration and sub claim.
 * **Asymmetric Key Agreement**: ECDH over NIST Curve P-256 (`prime256v1`, SPKI public key encoding, PKCS#8 private key encoding).
 * **Key Derivation Function (KDF)**: HKDF-SHA256 (RFC 5869) deriving a 256-bit symmetric Transfer Encryption Key (TEK) using info string `envshare-transfer-v1`.
-* **Passphrase Fallback KDF**: PBKDF2 with SHA-512, 100,000 iterations, 16-byte cryptographically secure random salt.
+* **Passphrase Fallback KDF**: New passphrase transfers use scrypt; legacy PBKDF2-SHA512 transfers remain decryptable.
 * **Authenticated Encryption**: AES-256-GCM with a 128-bit random IV and 128-bit authentication tag.
 * **Associated Authenticated Data (AAD)**: JSON-encoded canonical metadata `{"t": transferId, "s": senderId, "r": recipientId, "exp": expiresAt}`.
 
@@ -203,4 +203,5 @@ Developer A (Sender)                               Relay Server                 
 2. **Identity Keys**: Generated locally on client startup, stored in OS platform keychains (`SecretStorage`). Public key is published to the relay. On logout, cryptographic keys and local vaults are preserved so existing encrypted files remain accessible.
 3. **Transfer Ephemeral Keys**: Generated per-transfer by the sender. Ephemeral private key is used once to compute ECDH shared secret and immediately garbage-collected/zeroed in memory.
 4. **Transfer Encryption Keys (TEK)**: Derived in volatile memory during encryption/decryption and never persisted to disk.
-5. **Payload Expiration**: Server marks transfers as `expired` when `now > expires_at`. One-time consumable transfers are locked immediately upon acceptance.
+5. **Payload Expiration**: Server marks transfers as `expired` when `now > expires_at`. One-time consumable transfers become `consumed` atomically before ciphertext retrieval and cannot be replayed.
+6. **Migration and Instance Limits**: Database migrations are versioned and preserve existing records. IP-based OTP rate limits are process-local and not a distributed guarantee across multiple replicas.

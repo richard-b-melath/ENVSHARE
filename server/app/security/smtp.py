@@ -13,6 +13,8 @@ TEST_MAILBOX: List[Dict[str, str]] = []
 
 def get_latest_otp(to_email: str) -> Optional[str]:
     """Helper for dev/test to retrieve the latest OTP code sent to an email."""
+    if settings.ENVIRONMENT != "test":
+        return None
     norm = to_email.strip().lower()
     for msg in reversed(TEST_MAILBOX):
         if msg["to"].strip().lower() == norm:
@@ -131,12 +133,13 @@ If you did not request this code, you can safely ignore this email.
 </body>
 </html>"""
 
-    # Record in test mailbox for automated tests and inspection
-    TEST_MAILBOX.append({
-        "to": to_email.strip().lower(),
-        "otp": otp_code,
-        "subject": subject
-    })
+    # Plaintext OTP retention is permitted only for explicitly isolated tests.
+    if settings.ENVIRONMENT == "test":
+        TEST_MAILBOX.append({
+            "to": to_email.strip().lower(),
+            "otp": otp_code,
+            "subject": subject
+        })
 
     # 1. Primary: Resend HTTPS API (Outbound HTTPS port 443)
     if settings.RESEND_API_KEY and settings.RESEND_API_KEY.strip():

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -21,9 +21,23 @@ from ..security.auth import (
     verify_otp_hash,
     create_access_token,
     get_current_user,
-    get_optional_current_user
+    get_optional_current_user,
+    decode_access_token,
+    security_bearer
 )
+from fastapi.security import HTTPAuthorizationCredentials
+from ..models import RevokedTokenRecord
 from ..security.smtp import send_otp_email
+from ..security.rate_limit import SlidingWindowLimiter
+
+otp_request_limiter = SlidingWindowLimiter(
+    max_requests=settings.OTP_IP_REQUESTS_PER_WINDOW,
+    window_seconds=60,
+)
+otp_verify_limiter = SlidingWindowLimiter(
+    max_requests=settings.OTP_VERIFY_IP_ATTEMPTS_PER_WINDOW,
+    window_seconds=60,
+)
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -39,9 +53,19 @@ def format_user_response(user: UserRecord) -> UserResponseSchema:
     )
 
 @router.post("/request-otp", response_model=RequestOtpResponseSchema, status_code=status.HTTP_200_OK)
-def request_otp(req: RequestOtpRequestSchema, db: Session = Depends(get_db)):
+def request_otp(
+    req: RequestOtpRequestSchema,
+    request: Request,
+    db: Session = Depends(get_db),
+):
     norm_email = normalize_email(req.email)
     now = datetime.now(timezone.utc)
+    client_ip = request.client.host if request.client else "unknown"
+    if not otp_request_limiter.is_allowed(f"otp-request:{client_ip}:{norm_email}"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many verification-code requests. Please try again later.",
+        )
 
     # 1. Rate Limiting Check: ensure cooldown between requests
     recent_otp = (
@@ -63,6 +87,17 @@ def request_otp(req: RequestOtpRequestSchema, db: Session = Depends(get_db)):
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=f"Please wait {remaining} seconds before requesting another verification code."
             )
+        if recent_otp.locked_until:
+            locked_until = (
+                recent_otp.locked_until
+                if recent_otp.locked_until.tzinfo
+                else recent_otp.locked_until.replace(tzinfo=timezone.utc)
+            )
+            if locked_until > now:
+                raise HTTPException(
+                    status_code=status.HTTP_423_LOCKED,
+                    detail="Too many failed verification attempts. Please try again later.",
+                )
 
     # 2. Invalidate any existing unconsumed OTPs for this email
     unconsumed = (
@@ -114,9 +149,19 @@ def request_otp(req: RequestOtpRequestSchema, db: Session = Depends(get_db)):
     )
 
 @router.post("/verify-otp", response_model=AuthResponseSchema, status_code=status.HTTP_200_OK)
-def verify_otp(req: VerifyOtpRequestSchema, db: Session = Depends(get_db)):
+def verify_otp(
+    req: VerifyOtpRequestSchema,
+    request: Request,
+    db: Session = Depends(get_db),
+):
     norm_email = normalize_email(req.email)
     now = datetime.now(timezone.utc)
+    client_ip = request.client.host if request.client else "unknown"
+    if not otp_verify_limiter.is_allowed(f"otp-verify:{client_ip}:{norm_email}"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many verification attempts. Please try again later.",
+        )
 
     # 1. Fetch the latest unconsumed OTP record
     otp_record = (
@@ -143,6 +188,18 @@ def verify_otp(req: VerifyOtpRequestSchema, db: Session = Depends(get_db)):
             detail="Verification code has expired. Please request a new code."
         )
 
+    if otp_record.locked_until:
+        locked_until = (
+            otp_record.locked_until
+            if otp_record.locked_until.tzinfo
+            else otp_record.locked_until.replace(tzinfo=timezone.utc)
+        )
+        if locked_until > now:
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail="Too many failed verification attempts. Please try again later.",
+            )
+
     if otp_record.attempts_count >= settings.OTP_MAX_ATTEMPTS:
         otp_record.is_consumed = True
         db.commit()
@@ -158,6 +215,7 @@ def verify_otp(req: VerifyOtpRequestSchema, db: Session = Depends(get_db)):
     if not is_valid:
         if otp_record.attempts_count >= settings.OTP_MAX_ATTEMPTS:
             otp_record.is_consumed = True
+            otp_record.locked_until = now + timedelta(minutes=settings.OTP_LOCKOUT_MINUTES)
             db.commit()
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -211,8 +269,28 @@ def get_current_user_profile(current_user: UserRecord = Depends(get_current_user
     return format_user_response(current_user)
 
 @router.post("/logout")
-def logout(current_user: Optional[UserRecord] = Depends(get_optional_current_user)):
+def logout(
+    auth: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
+    current_user: Optional[UserRecord] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     user_label = current_user.email if current_user else "session"
+    if auth and auth.credentials and current_user:
+        try:
+            payload = decode_access_token(auth.credentials)
+            jti = payload.get("jti")
+            expires_at = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
+            if jti:
+                existing = db.query(RevokedTokenRecord).filter(RevokedTokenRecord.jti == jti).first()
+                if not existing:
+                    db.add(RevokedTokenRecord(
+                        jti=jti,
+                        user_id=current_user.user_id,
+                        expires_at=expires_at,
+                    ))
+                    db.commit()
+        except Exception:
+            pass
     return {
         "status": "success",
         "logged_out": True,

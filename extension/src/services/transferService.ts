@@ -26,6 +26,7 @@ export interface CreateTransferOptions {
   durationSeconds?: number;
   isOneTime?: boolean;
   passphrase?: string;
+  recipientPublicKeyPem?: string;
 }
 
 export class ExtensionTransferService {
@@ -78,24 +79,26 @@ export class ExtensionTransferService {
     if (options.passphrase) {
       // Passphrase derived mode
       encryptedPayload = encryptTransferPayload(innerPayload, {
-        mode: 'pbkdf2-passphrase',
+        mode: 'scrypt-passphrase',
         passphrase: options.passphrase
       });
     } else {
       // Direct asymmetric ECDH mode: look up recipient public key
-      let recipientKeyPem: string | undefined;
+      let recipientKeyPem = options.recipientPublicKeyPem;
 
-      const recipientKeyRecord = await this.relayClient.getPublicKey(options.recipientId);
-      if (recipientKeyRecord?.publicKeyPem) {
-        recipientKeyPem = recipientKeyRecord.publicKeyPem;
-      } else {
+      if (!recipientKeyPem) {
+        const recipientKeyRecord = await this.relayClient.getPublicKey(options.recipientId);
+        if (recipientKeyRecord?.publicKeyPem) {
+          recipientKeyPem = recipientKeyRecord.publicKeyPem;
+        } else {
         // Fallback to user search by email or user ID
-        const searchResults = await this.relayClient.searchUsers(options.recipientId);
-        const match = searchResults.find(
-          u => u.userId === options.recipientId || u.email.toLowerCase() === options.recipientId.toLowerCase()
-        );
-        if (match?.encryptionPublicKey) {
-          recipientKeyPem = match.encryptionPublicKey;
+          const searchResults = await this.relayClient.searchUsers(options.recipientId);
+          const match = searchResults.find(
+            u => u.userId === options.recipientId || u.email.toLowerCase() === options.recipientId.toLowerCase()
+          );
+          if (match?.encryptionPublicKey) {
+            recipientKeyPem = match.encryptionPublicKey;
+          }
         }
       }
 

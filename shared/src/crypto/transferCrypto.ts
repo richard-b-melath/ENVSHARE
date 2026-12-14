@@ -10,6 +10,9 @@ export const GCM_ALGORITHM = 'aes-256-gcm';
 export const IV_LENGTH = 16;
 export const SALT_LENGTH = 16;
 export const PBKDF2_ITERATIONS = 100_000;
+export const SCRYPT_N = 1 << 15;
+export const SCRYPT_R = 8;
+export const SCRYPT_P = 1;
 export const HKDF_INFO = 'envshare-transfer-v1';
 
 /**
@@ -58,6 +61,19 @@ export function deriveTransferKeyFromPassphrase(passphrase: string, salt: Buffer
     32,
     'sha512'
   );
+}
+
+/**
+ * Derives a 256-bit passphrase key using scrypt. Legacy PBKDF2 mode remains
+ * supported explicitly for decrypting existing transfers.
+ */
+export function deriveTransferKeyFromPassphraseScrypt(passphrase: string, salt: Buffer): Buffer {
+  return crypto.scryptSync(passphrase, salt, 32, {
+    N: SCRYPT_N,
+    r: SCRYPT_R,
+    p: SCRYPT_P,
+    maxmem: 64 * 1024 * 1024
+  });
 }
 
 /**
@@ -120,6 +136,11 @@ export function encryptTransferPayload(
       throw new Error('Passphrase is required for passphrase-derived transfer mode.');
     }
     tek = deriveTransferKeyFromPassphrase(options.passphrase, salt);
+  } else if (options.mode === 'scrypt-passphrase') {
+    if (!options.passphrase || options.passphrase.trim().length < 12) {
+      throw new Error('Passphrase must be at least 12 characters for scrypt transfer mode.');
+    }
+    tek = deriveTransferKeyFromPassphraseScrypt(options.passphrase, salt);
   } else {
     throw new Error(`Unsupported key derivation mode: ${options.mode}`);
   }
@@ -194,6 +215,11 @@ export function decryptTransferPayload(
       throw new Error('Passphrase is required to decrypt this transfer.');
     }
     tek = deriveTransferKeyFromPassphrase(credentials.passphrase, salt);
+  } else if (encrypted.keyDerivationMode === 'scrypt-passphrase') {
+    if (!credentials.passphrase || credentials.passphrase.trim().length < 12) {
+      throw new Error('Passphrase must be at least 12 characters for scrypt transfer mode.');
+    }
+    tek = deriveTransferKeyFromPassphraseScrypt(credentials.passphrase, salt);
   } else {
     throw new Error(`Unsupported key derivation mode: ${encrypted.keyDerivationMode}`);
   }

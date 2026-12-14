@@ -104,4 +104,32 @@ describe('LocalEncryptedVault', () => {
     const retrieved = await vault2.getSecret('PERSISTENT_KEY');
     assert.strictEqual(retrieved, 'saved-secret-value');
   });
+
+  it('should reject persisted entries decrypted under another account identity', async () => {
+    let storageContent: string | null = null;
+    const adapter = {
+      load: async () => storageContent,
+      save: async (data: string) => {
+        storageContent = data;
+      }
+    };
+
+    const aliceVault = new LocalEncryptedVault({
+      masterKeySeed: 'shared-seed-for-identity-test',
+      accountIdentity: 'usr_alice',
+      storageAdapter: adapter
+    });
+    await aliceVault.setSecret('ACCOUNT_TOKEN', 'alice-only-value');
+
+    const bobVault = new LocalEncryptedVault({
+      masterKeySeed: 'shared-seed-for-identity-test',
+      accountIdentity: 'usr_bob',
+      storageAdapter: adapter
+    });
+    await bobVault.init();
+    await assert.rejects(
+      async () => bobVault.getSecret('ACCOUNT_TOKEN'),
+      /Failed to decrypt secret/
+    );
+  });
 });

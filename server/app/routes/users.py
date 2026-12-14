@@ -3,6 +3,9 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import hashes
 
 from ..database import get_db
 from ..models import UserRecord, PublicKeyRecord
@@ -22,6 +25,25 @@ def format_iso(dt: datetime) -> str:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.isoformat()
+
+def validate_p256_public_key(public_key_pem: str) -> str:
+    try:
+        key = serialization.load_pem_public_key(public_key_pem.encode("utf-8"))
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            raise ValueError("Not an elliptic-curve public key")
+        if not isinstance(key.curve, ec.SECP256R1):
+            raise ValueError("Public key must use NIST P-256")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid P-256 public key."
+        ) from exc
+
+    normalized = public_key_pem.replace("\r\n", "\n").strip()
+    digest = hashes.Hash(hashes.SHA256())
+    digest.update(normalized.encode("utf-8"))
+    hex_digest = digest.finalize().hex()
+    return f"SHA256:{hex_digest[:32]}"
 
 @router.get("/search", response_model=List[UserSearchItemSchema])
 def search_users(
@@ -74,8 +96,9 @@ def update_my_encryption_key(
     Only the authenticated user can register or update their own public key.
     """
     now = datetime.now(timezone.utc)
+    fingerprint = validate_p256_public_key(req.public_key_pem)
     current_user.encryption_public_key = req.public_key_pem
-    current_user.encryption_key_fingerprint = req.fingerprint
+    current_user.encryption_key_fingerprint = fingerprint
     current_user.updated_at = now
 
     # Also keep PublicKeyRecord table in sync for backward compatibility (by user_id and email)
@@ -83,13 +106,13 @@ def update_my_encryption_key(
         pub_key_rec = db.query(PublicKeyRecord).filter(PublicKeyRecord.user_id == lookup_id).first()
         if pub_key_rec:
             pub_key_rec.public_key_pem = req.public_key_pem
-            pub_key_rec.fingerprint = req.fingerprint
+            pub_key_rec.fingerprint = fingerprint
             pub_key_rec.updated_at = now
         else:
             pub_key_rec = PublicKeyRecord(
                 user_id=lookup_id,
                 public_key_pem=req.public_key_pem,
-                fingerprint=req.fingerprint,
+                fingerprint=fingerprint,
                 created_at=now,
                 updated_at=now
             )

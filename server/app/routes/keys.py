@@ -3,11 +3,14 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import hashes
 
 from ..database import get_db
 from ..models import PublicKeyRecord, UserRecord
 from ..schemas import RegisterKeyRequestSchema, PublicKeyResponseSchema
-from ..security.auth import normalize_email
+from ..security.auth import normalize_email, get_current_user
 
 router = APIRouter(prefix="/keys", tags=["Public Keys"])
 
@@ -18,20 +21,54 @@ def format_iso(dt: datetime) -> str:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.isoformat()
 
+def validate_p256_public_key(public_key_pem: str) -> str:
+    try:
+        key = serialization.load_pem_public_key(public_key_pem.encode("utf-8"))
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            raise ValueError("Not an elliptic-curve public key")
+        if not isinstance(key.curve, ec.SECP256R1):
+            raise ValueError("Public key must use NIST P-256")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid P-256 public key.") from exc
+
+    normalized = public_key_pem.replace("\r\n", "\n").strip()
+    digest = hashes.Hash(hashes.SHA256())
+    digest.update(normalized.encode("utf-8"))
+    return f"SHA256:{digest.finalize().hex()[:32]}"
+
 @router.post("/register", response_model=PublicKeyResponseSchema, status_code=status.HTTP_200_OK)
-def register_public_key(req: RegisterKeyRequestSchema, db: Session = Depends(get_db)):
-    """Legacy public key registration endpoint (preserved for backward compatibility)."""
-    record = db.query(PublicKeyRecord).filter(PublicKeyRecord.user_id == req.user_id).first()
+def register_public_key(
+    req: RegisterKeyRequestSchema,
+    current_user: UserRecord = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Legacy compatibility endpoint; registration remains restricted to the authenticated owner."""
+    if not (
+        req.user_id == current_user.user_id
+        or req.user_id.lower() == current_user.normalized_email
+        or req.user_id.lower() == current_user.email.lower()
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Cannot register a public key for another user.",
+        )
+
+    fingerprint = validate_p256_public_key(req.public_key_pem)
+    now = datetime.now(timezone.utc)
+    current_user.encryption_public_key = req.public_key_pem
+    current_user.encryption_key_fingerprint = fingerprint
+    current_user.updated_at = now
+    record = db.query(PublicKeyRecord).filter(PublicKeyRecord.user_id == current_user.user_id).first()
     now = datetime.now(timezone.utc)
     if record:
         record.public_key_pem = req.public_key_pem
-        record.fingerprint = req.fingerprint
+        record.fingerprint = fingerprint
         record.updated_at = now
     else:
         record = PublicKeyRecord(
-            user_id=req.user_id,
+            user_id=current_user.user_id,
             public_key_pem=req.public_key_pem,
-            fingerprint=req.fingerprint,
+            fingerprint=fingerprint,
             created_at=now,
             updated_at=now
         )

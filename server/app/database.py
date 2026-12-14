@@ -23,3 +23,5 @@ def get_db():
 
 def init_db():
     Base.metadata.create_all(bind=engine)
+    from .migrations import run_migrations
+    run_migrations(engine)
